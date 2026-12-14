@@ -1,0 +1,77 @@
+name: Package and Release WoW Addon
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.2.0)"
+        required: true
+        default: "v1.2.0"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine version and interface
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          INTERFACE=$(grep -E '^## Interface:' jz_addon.toc | head -n1 | sed 's/^## Interface:[[:space:]]*//' | tr -d '\r')
+          INTERFACE="${INTERFACE:-16001}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "interface=${INTERFACE}" >> "$GITHUB_OUTPUT"
+
+      - name: Build addon zip with top-level jz_addon/ directory
+        run: |
+          mkdir -p dist/jz_addon
+          cp jz_addon.toc *.lua dist/jz_addon/
+          ZIP_NAME="Skiedude-Custom-Addon-${{ steps.meta.outputs.tag }}.zip"
+          (cd dist && zip -r "../${ZIP_NAME}" jz_addon)
+          echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+
+      - name: Generate release.json (WoWDeck / WowUp metadata)
+        run: |
+          cat > release.json <<EOF
+          {
+            "releases": [
+              {
+                "filename": "${ZIP_NAME}",
+                "nolib": false,
+                "metadata": [
+                  {
+                    "flavor": "classic",
+                    "interface": ${{ steps.meta.outputs.interface }}
+                  }
+                ]
+              }
+            ]
+          }
+          EOF
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ZIP_NAME}" release.json --clobber
+          else
+            gh release create "$TAG" "${ZIP_NAME}" release.json \
+              --title "Skiedude Custom Addon ${TAG}" \
+              --notes "Automated release of Skiedude Custom Addon ${TAG} for WoW Forever (Interface ${{ steps.meta.outputs.interface }})."
+          fi
