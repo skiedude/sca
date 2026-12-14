@@ -37,7 +37,7 @@ local defaults = {
         scale = 1.0,                -- radial wheel scale
         showTriangles = true,       -- yellow flyout triangle above action bar buttons holding radial macros
         autoBindActionSlots = true, -- auto-upgrade action bar macro slots to Hold -> Aim -> Release
-        inCombatStickButtons = false, -- optional GamePadStickAxisButtons CVar for in-combat 8-way stick aim
+        inCombatStickButtons = true, -- enables GamePadStickAxisButtons=1 so stick-release casting works reliably on all controllers & Steam Deck
         centerX = 0,
         centerY = 0,
     },

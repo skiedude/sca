@@ -454,49 +454,114 @@ function ns.RadialIsEmulatedModifierKey(key)
     return false
 end
 
--- Read analog stick state from C_GamePad.GetDeviceMappedState()
-local function PollStickFromMappedState(wantStick)
-    if not C_GamePad or not C_GamePad.GetDeviceMappedState then
-        return nil
-    end
-    local deviceID = (C_GamePad.GetActiveDeviceID and C_GamePad.GetActiveDeviceID()) or nil
-    local ok, state = pcall(C_GamePad.GetDeviceMappedState, deviceID)
-    if (not ok or not state or not state.sticks) and deviceID then
-        ok, state = pcall(C_GamePad.GetDeviceMappedState)
-    end
-    if not ok or not state or not state.sticks then
+-- Extract best matching stick (x, y, len) from a single C_GamePad mapped state table
+local function ExtractStickFromState(state, wantRight)
+    if not state or not state.sticks then
         return nil
     end
 
-    local wantRight = (wantStick ~= "LEFT")
-    local chosenIdx = nil
-
-    if C_GamePad.StickIndexToConfigName then
+    local primaryIdx, secondaryIdx = nil, nil
+    if C_GamePad and C_GamePad.StickIndexToConfigName then
         for i = 1, #state.sticks do
-            -- WoW's C_GamePad.StickIndexToConfigName expects a 0-based C++ stick index (i - 1)!
+            -- WoW's C_GamePad.StickIndexToConfigName expects a 0-based C++ stick index (i - 1)
             local okName, sName = pcall(C_GamePad.StickIndexToConfigName, i - 1)
             if okName and type(sName) == "string" then
                 local low = sName:lower()
-                if wantRight and (low == "right" or low == "padrstick") then
-                    chosenIdx = i
-                    break
-                elseif (not wantRight) and (low == "left" or low == "padlstick") then
-                    chosenIdx = i
-                    break
+                if wantRight then
+                    if not primaryIdx and (low == "right" or low == "padrstick") then
+                        primaryIdx = i
+                    elseif not secondaryIdx and (low == "camera" or low == "look") then
+                        secondaryIdx = i
+                    end
+                else
+                    if not primaryIdx and (low == "left" or low == "padlstick") then
+                        primaryIdx = i
+                    elseif not secondaryIdx and low == "movement" then
+                        secondaryIdx = i
+                    end
                 end
             end
         end
     end
 
-    if not chosenIdx then
-        chosenIdx = wantRight and 2 or 1
+    if not primaryIdx then
+        primaryIdx = wantRight and 2 or 1
     end
 
-    local stick = state.sticks[chosenIdx]
-    if stick and type(stick.x) == "number" and type(stick.y) == "number" then
-        local x, y = stick.x, stick.y
-        local len = type(stick.len) == "number" and stick.len or math.sqrt(x * x + y * y)
-        return x, y, len
+    local bestX, bestY, bestLen = nil, nil, -1
+    local function Consider(idx)
+        local stick = idx and state.sticks[idx]
+        if stick and type(stick.x) == "number" and type(stick.y) == "number" then
+            local x, y = stick.x, stick.y
+            local len = type(stick.len) == "number" and stick.len or math.sqrt(x * x + y * y)
+            if len > bestLen then
+                bestX, bestY, bestLen = x, y, len
+            end
+        end
+    end
+
+    Consider(primaryIdx)
+    if bestLen < 0.05 and secondaryIdx then
+        Consider(secondaryIdx)
+    end
+    if bestLen >= 0 then
+        return bestX, bestY, bestLen
+    end
+    return nil
+end
+
+-- Read analog stick state from C_GamePad.GetDeviceMappedState() across combined, active, and all Steam/HID devices
+local function PollStickFromMappedState(wantStick)
+    if not C_GamePad or not C_GamePad.GetDeviceMappedState then
+        return nil
+    end
+
+    local wantRight = (wantStick ~= "LEFT")
+    local bestX, bestY, bestLen = nil, nil, -1
+    local checked = {}
+
+    local function CheckDevice(devID)
+        local key = devID == nil and "COMBINED" or tostring(devID)
+        if checked[key] then return end
+        checked[key] = true
+
+        local ok, state
+        if devID == nil then
+            ok, state = pcall(C_GamePad.GetDeviceMappedState)
+        else
+            ok, state = pcall(C_GamePad.GetDeviceMappedState, devID)
+        end
+        if ok and state and state.sticks then
+            local x, y, len = ExtractStickFromState(state, wantRight)
+            if x and y and len and len > bestLen then
+                bestX, bestY, bestLen = x, y, len
+            end
+        end
+    end
+
+    -- 1. Combined / default active mapped state (most reliable on Steam Deck / Proton)
+    CheckDevice(nil)
+
+    -- 2. Explicitly active device ID
+    if bestLen < 0.15 and C_GamePad.GetActiveDeviceID then
+        local okId, activeID = pcall(C_GamePad.GetActiveDeviceID)
+        if okId and activeID then
+            CheckDevice(activeID)
+        end
+    end
+
+    -- 3. Fallback across all connected gamepad device IDs (handles multi-device Steam Input setups)
+    if bestLen < 0.15 and C_GamePad.GetAllDeviceIDs then
+        local okAll, ids = pcall(C_GamePad.GetAllDeviceIDs)
+        if okAll and type(ids) == "table" then
+            for _, id in ipairs(ids) do
+                CheckDevice(id)
+            end
+        end
+    end
+
+    if bestLen >= 0 then
+        return bestX, bestY, bestLen
     end
     return nil
 end
@@ -1947,10 +2012,17 @@ local function EnsureSecureSystem()
             ns.AppendRadialLog(string.format("SECURE_AIM radial=%d digitalSlot=%s oocSlot=%d",
                 tonumber(radialID) or 0, tostring(slot), tonumber(activeSelectedSlot) or 0))
         end
-        -- Only let digital 4-way axis events drive visuals when in combat without cursor mode;
-        -- out of combat, the smooth 360-degree analog stick owns the highlight 1:1.
-        if InCombatLockdown() and not activeCursorMode then
+        -- Drive visuals from digital 8-way stick axis events in combat, OR out of combat whenever
+        -- analog polling hasn't recently detected stick movement (e.g., alternative controller mappings).
+        if not activeCursorMode and (InCombatLockdown() or (GetTime() - lastStickEventTime) > 0.25) then
             SetWheelSelection(slot or 0, true)
+            if not InCombatLockdown() and slot and slot >= 1 and slot <= OUTER_SLOTS then
+                local btn = triggerButtons[radialID]
+                if btn then
+                    btn:SetAttribute("ooc-slot", slot)
+                    btn:SetAttribute("ooc-last-slot", slot)
+                end
+            end
         end
     end
 
@@ -2418,8 +2490,9 @@ function ns.SyncAllRadials()
 
     local cfg = ns.db and ns.db.radials or {}
 
-    -- Apply optional in-combat stick axis CVar if toggled by user
-    if cfg.inCombatStickButtons then
+    -- Always enable GamePadStickAxisButtons=1 when radials are enabled so Right Stick
+    -- release-to-cast works out of the box on fresh installs (including Steam Deck)
+    if cfg.enabled ~= false and cfg.inCombatStickButtons ~= false then
         SafeSetCVar("GamePadStickAxisButtons", "1")
     end
 
@@ -2628,7 +2701,17 @@ function ns.InspectRadialGamePad()
 
     if C_GamePad and C_GamePad.GetDeviceMappedState then
         local devID = C_GamePad.GetActiveDeviceID and C_GamePad.GetActiveDeviceID()
-        local ok, state = pcall(C_GamePad.GetDeviceMappedState, devID)
+        local allIDs = C_GamePad.GetAllDeviceIDs and C_GamePad.GetAllDeviceIDs() or {}
+        local idStrs = {}
+        for _, id in ipairs(allIDs) do
+            table.insert(idStrs, tostring(id))
+        end
+        Log(string.format("GamePad IDs: active=%s, all=[%s]", tostring(devID), table.concat(idStrs, ",")))
+
+        local ok, state = pcall(C_GamePad.GetDeviceMappedState)
+        if not ok or not state then
+            ok, state = pcall(C_GamePad.GetDeviceMappedState, devID)
+        end
         if ok and state then
             Log(string.format("GamePad: %s (sticks=%d, buttons=%d)",
                 tostring(state.name or "Unknown"), state.stickCount or #(state.sticks or {}), state.buttonCount or 0))
