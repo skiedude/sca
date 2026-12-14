@@ -25,5 +25,5 @@ Personal World of Warcraft: Forever addon featuring controller-first custom radi
 ## Installing on Steam Deck with WoWDeck
 
 1. Open **WoWDeck** in Steam Deck Game Mode.
-2. Add/install via **GitHub** using this repository URL: `https://github.com/<your-username>/Skiedude-Custom-Addon`.
+2. Add/install via **GitHub** using this repository URL: `https://github.com/skiedude/Skiedude-Custom-Addon`.
 3. Whenever a new `v*` tag is pushed, GitHub Actions automatically packages `Skiedude-Custom-Addon-<tag>.zip` (containing the `jz_addon/` folder) and `release.json` as a GitHub Release so WoWDeck can install and update it cleanly.
