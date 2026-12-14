@@ -26,7 +26,7 @@ Personal World of Warcraft: Forever addon featuring controller-first custom radi
 
 1. Build or tweak your custom radials in-game on your computer (`/ski radial`).
 2. Click **Export Lua** in the editor (or run `/ski radial export`) and press `Ctrl+C` (Shift-click **Export Lua** or run `/ski radial export one` to export just the selected radial).
-3. Paste the exported `ns.RadialPresets.<CLASS>` block into `Data.lua`, bump `## Version` in `jz_addon.toc`, commit, tag (`git tag vX.Y.Z`), and push to GitHub.
+3. Paste the exported `ns.RadialPresets.<CLASS>` block into `Data.lua`, bump `## Version` in `sca.toc`, commit, tag (`git tag vX.Y.Z`), and push to GitHub.
 4. Update via **WoWDeck** on your Steam Deck:
    - Fresh characters automatically load your committed class presets on login.
    - Existing characters can click **Load Presets** (or `/ski radial presets`) to pull in newly added presets without overwriting local Steam Deck edits (Shift-click **Load Presets** or run `/ski radial presets overwrite` to overwrite matching names).
@@ -35,4 +35,4 @@ Personal World of Warcraft: Forever addon featuring controller-first custom radi
 
 1. Open **WoWDeck** in Steam Deck Game Mode.
 2. Add/install via **GitHub** using this repository URL: `https://github.com/skiedude/sca`.
-3. Whenever a new `v*` tag is pushed, GitHub Actions automatically packages `sca-<tag>.zip` (containing the `jz_addon/` folder) and `release.json` as a GitHub Release so WoWDeck can install and update it cleanly.
+3. Whenever a new `v*` tag is pushed, GitHub Actions automatically packages `sca-<tag>.zip` (containing the `sca/` folder) and `release.json` as a GitHub Release so WoWDeck can install and update it cleanly.

@@ -431,7 +431,7 @@ local function UpdateZoneLevelBanner()
     if not canvas or not mapID then return end
 
     if not zoneLevelBanner then
-        zoneLevelBanner = CreateFrame("Frame", "JZAddonZoneLevelBanner", WorldMapFrame)
+        zoneLevelBanner = CreateFrame("Frame", "SCAZoneLevelBanner", WorldMapFrame)
         zoneLevelBanner:SetSize(320, 24)
         zoneLevelBanner:SetPoint("TOP", WorldMapFrame, "TOP", 0, -34)
         zoneLevelBanner:SetFrameStrata("HIGH")
@@ -510,8 +510,8 @@ end
 local function HookMapAreaLabels()
     if not WorldMapFrame or not WorldMapFrame.dataProviders then return end
     for provider in pairs(WorldMapFrame.dataProviders) do
-        if provider.Label and provider.Label.Name and not provider._jzHooked then
-            provider._jzHooked = true
+        if provider.Label and provider.Label.Name and not provider._scaHooked then
+            provider._scaHooked = true
             if provider.Label.EvaluateLabels then
                 hooksecurefunc(provider.Label, "EvaluateLabels", function(labelFrame)
                     if not ns.db or not ns.db.flightPaths or ns.db.flightPaths.showZoneLevels == false then
@@ -540,7 +540,7 @@ end
 local function CreateWorldMapToggleButton()
     if worldMapToggleBtn or not WorldMapFrame then return end
 
-    local btn = CreateFrame("Button", "JZAddonWorldMapFPButton", WorldMapFrame, "UIPanelButtonTemplate")
+    local btn = CreateFrame("Button", "SCAWorldMapFPButton", WorldMapFrame, "UIPanelButtonTemplate")
     btn:SetSize(90, 22)
     btn:SetPoint("TOPRIGHT", WorldMapFrame, "TOPRIGHT", -65, -32)
     btn:SetFrameStrata("HIGH")

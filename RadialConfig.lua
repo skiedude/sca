@@ -369,7 +369,7 @@ end
 local function EnsureSpellPickerFrame()
     if spellPickerFrame then return spellPickerFrame end
 
-    local f = CreateFrame("Frame", "JZAddonRadialSpellPicker", configFrame)
+    local f = CreateFrame("Frame", "SCARadialSpellPicker", configFrame)
     f:SetSize(250, 460)
     f:SetPoint("TOPLEFT", configFrame, "TOPRIGHT", 6, 0)
     f:SetFrameStrata("DIALOG")
@@ -408,7 +408,7 @@ local function EnsureSpellPickerFrame()
     placeholder:SetText("Filter spells...")
     placeholder:SetTextColor(0.45, 0.45, 0.50, 1)
 
-    local scroll = CreateFrame("ScrollFrame", "JZRadialSpellPickerScroll", f, "UIPanelScrollFrameTemplate")
+    local scroll = CreateFrame("ScrollFrame", "SCARadialSpellPickerScroll", f, "UIPanelScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT", searchBox, "BOTTOMLEFT", 0, -6)
     scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -26, 8)
     f.scroll = scroll
@@ -586,13 +586,13 @@ local function EnsureSpellPickerFrame()
 end
 
 ------------------------------------------------------------------------
--- Main Radial Menu Editor Window (/jz radial or /jzr)
+-- Main Radial Menu Editor Window (/ski radial)
 ------------------------------------------------------------------------
 
 local function EnsureConfigFrame()
     if configFrame then return configFrame end
 
-    local f = CreateFrame("Frame", "JZAddonRadialConfigFrame", UIParent)
+    local f = CreateFrame("Frame", "SCARadialConfigFrame", UIParent)
     f:SetSize(640, 500)
     f:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
     f:SetFrameStrata("DIALOG")
@@ -607,7 +607,7 @@ local function EnsureConfigFrame()
 
     -- Allow closing with ESC
     if UISpecialFrames then
-        table.insert(UISpecialFrames, "JZAddonRadialConfigFrame")
+        table.insert(UISpecialFrames, "SCARadialConfigFrame")
     end
 
     -- Header Bar
@@ -720,7 +720,7 @@ local function EnsureConfigFrame()
     end)
     f.loadPresetsBtn = loadPresetsBtn
 
-    local listScroll = CreateFrame("ScrollFrame", "JZRadialListScroll", leftPanel, "UIPanelScrollFrameTemplate")
+    local listScroll = CreateFrame("ScrollFrame", "SCARadialListScroll", leftPanel, "UIPanelScrollFrameTemplate")
     listScroll:SetPoint("TOPLEFT", leftPanel, "TOPLEFT", 5, -26)
     listScroll:SetPoint("BOTTOMRIGHT", leftPanel, "BOTTOMRIGHT", -24, 60)
 
@@ -1120,7 +1120,7 @@ local function EnsureConfigFrame()
     --------------------------------------------------------------------
     -- Bright Cyan-Gold D-Pad Focus Indicator Frame
     --------------------------------------------------------------------
-    navFocusBox = CreateFrame("Frame", "JZRadialNavFocusHighlight", f)
+    navFocusBox = CreateFrame("Frame", "SCARadialNavFocusHighlight", f)
     navFocusBox:SetFrameStrata("DIALOG")
     navFocusBox:SetFrameLevel(f:GetFrameLevel() + 18)
     navFocusBox:Hide()
@@ -1554,7 +1554,7 @@ RefreshConfigUI = function()
             configFrame.nameBox:SetText(current.name or "")
         end
 
-        local macroName = ns.GetRadialMacroName(current) or ("JZRad" .. current.id)
+        local macroName = ns.GetRadialMacroName(current) or ("SCARad" .. current.id)
         local barSlots = ns.GetDetectedRadialActionSlots(current.id)
         if barSlots and #barSlots > 0 then
             configFrame.bindStatus:SetText("Macro |cff55ff55" .. macroName .. "|r active on your action bar — press bar combo, flick & release Right Stick.")
@@ -1667,8 +1667,8 @@ function ns.ToggleRadialConfig()
 end
 
 ------------------------------------------------------------------------
--- Shaman Gamepad Totem Manager (Call of the Elements / Ancestors / Spirits)
--- Compact HUD Bar + Controller Radial Totem Swapper Wheel (/jzt)
+-- Shaman Totem Manager (Call of the Elements / Ancestors / Spirits)
+-- Compact HUD Bar + Controller Radial Totem Swapper Wheel (/ski totems)
 ------------------------------------------------------------------------
 
 local TOTEM_ELEMENTS = {
@@ -1889,7 +1889,7 @@ function ns.CreateTotemEditorMacro(pickupToCursor)
         ns.Print("Cannot create or pick up macros during combat.")
         return false
     end
-    local macroName = "JZTotems"
+    local macroName = "SCATotems"
     local icon = ns.RadialGetSpellTexture(66842) or ns.RadialGetSpellTexture("Call of the Elements") or 136098
     local body = "#showtooltip Call of the Elements\n/ski totems"
 
@@ -1907,7 +1907,7 @@ function ns.CreateTotemEditorMacro(pickupToCursor)
     end
     if pickupToCursor and PickupMacro then
         PickupMacro(macroName)
-        ns.Print("Picked up macro |cffffff00JZTotems|r — drop it onto any controller bar slot to open the Totem Swapper Wheel!")
+        ns.Print("Picked up macro |cffffff00SCATotems|r — drop it onto any controller bar slot to open the Totem Swapper Wheel!")
     end
     return true
 end
@@ -1919,7 +1919,7 @@ end
 local function EnsureTotemHUD()
     if totemHudFrame then return totemHudFrame end
 
-    local f = CreateFrame("Frame", "JZAddonTotemHUD", UIParent)
+    local f = CreateFrame("Frame", "SCATotemHUD", UIParent)
     f:SetSize(166, 46)
     local cfg = ns.db and ns.db.totems or {}
     f:SetPoint(cfg.point or "CENTER", UIParent, cfg.relativePoint or "CENTER", cfg.x or 0, cfg.y or -190)
@@ -2095,7 +2095,7 @@ function ns.UpdateTotemHUD()
 end
 
 ------------------------------------------------------------------------
--- Controller Radial Totem Swapper Wheel (/jzt)
+-- Controller Radial Totem Swapper Wheel (/ski totems)
 ------------------------------------------------------------------------
 
 local function RefreshTotemWheel()
@@ -2210,7 +2210,7 @@ end
 local function EnsureTotemWheel()
     if totemWheelFrame then return totemWheelFrame end
 
-    local f = CreateFrame("Frame", "JZAddonTotemWheel", UIParent)
+    local f = CreateFrame("Frame", "SCATotemWheel", UIParent)
     f:SetSize(380, 380)
     f:SetPoint("CENTER", UIParent, "CENTER", 0, 10)
     f:SetFrameStrata("FULLSCREEN_DIALOG")
@@ -2218,7 +2218,7 @@ local function EnsureTotemWheel()
     f:Hide()
 
     if UISpecialFrames then
-        table.insert(UISpecialFrames, "JZAddonTotemWheel")
+        table.insert(UISpecialFrames, "SCATotemWheel")
     end
 
     -- Top Title
@@ -2452,7 +2452,7 @@ local function EnsureTotemWheel()
             AssignTotemToCallSet(totemActiveSet, totemActiveElem, 0, nil)
             RefreshTotemWheel()
         elseif button == "PAD4" then
-            -- [Y] Pick up /jzt macro to drop on controller action bar
+            -- [Y] Pick up /ski totems macro to drop on controller action bar
             ns.CreateTotemEditorMacro(true)
         elseif button == "PAD2" then
             -- [B] Close

@@ -30,21 +30,21 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
           fi
           VERSION="${TAG#v}"
-          INTERFACE=$(grep -E '^## Interface:' jz_addon.toc | head -n1 | sed 's/^## Interface:[[:space:]]*//' | tr -d '\r')
+          INTERFACE=$(grep -E '^## Interface:' sca.toc | head -n1 | sed 's/^## Interface:[[:space:]]*//' | tr -d '\r')
           INTERFACE="${INTERFACE:-16001}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "interface=${INTERFACE}" >> "$GITHUB_OUTPUT"
 
-      - name: Build addon zip with top-level jz_addon/ directory
+      - name: Build addon zip with top-level sca/ directory
         run: |
-          mkdir -p dist/jz_addon
-          cp jz_addon.toc *.lua dist/jz_addon/
+          mkdir -p dist/sca
+          cp sca.toc *.lua dist/sca/
           ZIP_NAME="sca-${{ steps.meta.outputs.tag }}.zip"
-          (cd dist && zip -r "../${ZIP_NAME}" jz_addon)
+          (cd dist && zip -r "../${ZIP_NAME}" sca)
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
 
-      - name: Generate release.json (WoWDeck / WowUp metadata)
+      - name: Generate release.json (WoWDeck metadata)
         run: |
           cat > release.json <<EOF
           {

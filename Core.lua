@@ -32,7 +32,7 @@ local defaults = {
     radials = {
         enabled = true,
         stick = "RIGHT",            -- RIGHT (Camera) or LEFT (Movement)
-        gamepadMode = "AUTO",       -- AUTO (Stick OOC + OPie Cursor in combat), CURSOR (OPie cursor always), STICK (direct analog)
+        gamepadMode = "AUTO",       -- AUTO (Stick OOC + Cursor in combat), CURSOR (cursor always), STICK (direct analog)
         deadzone = 0.30,            -- analog stick deflection threshold
         scale = 1.0,                -- radial wheel scale
         showTriangles = true,       -- yellow flyout triangle above action bar buttons holding radial macros
@@ -78,15 +78,15 @@ function ns.GetCharKey()
 end
 
 function ns.GetCharDB()
-    JZAddonDB = JZAddonDB or {}
-    JZAddonDB.characters = JZAddonDB.characters or {}
+    SCADB = SCADB or {}
+    SCADB.characters = SCADB.characters or {}
     local key = ns.GetCharKey()
-    if not JZAddonDB.characters[key] then
-        JZAddonDB.characters[key] = {
+    if not SCADB.characters[key] then
+        SCADB.characters[key] = {
             knownNodes = {}, -- [nodeID or normalizedName] = true
         }
     end
-    return JZAddonDB.characters[key]
+    return SCADB.characters[key]
 end
 
 function ns.Print(msg)
@@ -99,10 +99,10 @@ eventFrame:RegisterEvent("PLAYER_LOGIN")
 
 eventFrame:SetScript("OnEvent", function(self, event, arg1)
     if event == "ADDON_LOADED" and arg1 == addonName then
-        JZAddonDB = CopyDefaults(defaults, JZAddonDB)
-        ns.db = JZAddonDB
+        SCADB = CopyDefaults(defaults, SCADB)
+        ns.db = SCADB
     elseif event == "PLAYER_LOGIN" then
-        ns.db = CopyDefaults(defaults, JZAddonDB)
+        ns.db = CopyDefaults(defaults, SCADB)
         ns.charDB = ns.GetCharDB()
 
         local function SafeInit(label, fn)
@@ -477,7 +477,7 @@ end
 function ns.InitOptions()
     if settingsPanel then return end
 
-    local panel = CreateFrame("Frame", "JZAddonOptionsPanel", UIParent)
+    local panel = CreateFrame("Frame", "SCAOptionsPanel", UIParent)
     panel.name = "Skiedude Custom Addon"
     settingsPanel = panel
 

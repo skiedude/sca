@@ -372,7 +372,7 @@ function ns.InitAmmo()
     if ammoFrame then return end
     local cfg = ns.db.ammo
 
-    ammoFrame = CreateFrame("Frame", "JZAddonAmmoFrame", UIParent)
+    ammoFrame = CreateFrame("Frame", "SCAAmmoFrame", UIParent)
     ammoFrame:SetSize(130, 32)
     ammoFrame:SetPoint(cfg.point or "CENTER", UIParent, cfg.relativePoint or "CENTER", cfg.x or 0, cfg.y or -140)
     ammoFrame:SetFrameStrata("MEDIUM")

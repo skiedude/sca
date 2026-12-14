@@ -663,7 +663,7 @@ function ns.CreateNewRadial(name)
         id = nextID,
         name = (name and name ~= "") and name or ("Radial " .. nextID),
         binding = nil,
-        macroName = "JZRad" .. nextID,
+        macroName = "SCARad" .. nextID,
         slots = {},
     }
     table.insert(list, radial)
@@ -874,7 +874,7 @@ function ns.LoadClassRadialPresets(overwrite, silent)
                             id = nextID,
                             name = preset.name,
                             binding = nil,
-                            macroName = "JZRad" .. nextID,
+                            macroName = "SCARad" .. nextID,
                             slots = ClonePresetSlots(preset.slots),
                         }
                         table.insert(list, newRadial)
@@ -915,7 +915,7 @@ end
 
 function ns.GetRadialMacroName(radial)
     if not radial then return nil end
-    return radial.macroName or ("JZRad" .. tostring(radial.id))
+    return radial.macroName or ("SCARad" .. tostring(radial.id))
 end
 
 function ns.CreateOrUpdateRadialMacro(radial, pickupToCursor)
@@ -934,9 +934,9 @@ function ns.CreateOrUpdateRadialMacro(radial, pickupToCursor)
     local iconArg = (resolved and resolved.icon) or "INV_MISC_QUESTIONMARK"
 
     -- Clicking the secure trigger with button="macro" works cleanly as fallback AND
-    -- our action-bar scanner recognizes "JZRadialTrigger<id>" to attach the yellow triangle
+    -- our action-bar scanner recognizes "SCARadialTrigger<id>" to attach the yellow triangle
     -- and auto-upgrade the slot's controller combo to Hold -> Aim Right Stick -> Release!
-    local body = string.format("#showtooltip%s\n/click JZRadialTrigger%d macro 1", tooltipTarget, radial.id)
+    local body = string.format("#showtooltip%s\n/click SCARadialTrigger%d macro 1", tooltipTarget, radial.id)
 
     local existingIdx = GetMacroIndexByName and GetMacroIndexByName(macroName) or 0
     if existingIdx and existingIdx > 0 then
@@ -1000,7 +1000,7 @@ local peakStickLen = 0
 local snapBackLockUntil = 0
 local openTime = 0
 
--- Safe wrappers for Blizzard's native GamePad cursor & freelook controls (OPie-style)
+-- Safe wrappers for Blizzard's native GamePad cursor & freelook controls
 local function SafeIsGamePadCursorEnabled()
     if IsGamePadCursorControlEnabled then
         local ok, v = pcall(IsGamePadCursorControlEnabled)
@@ -1319,7 +1319,7 @@ end
 local function EnsureWheelFrame()
     if wheelFrame then return wheelFrame end
 
-    wheelFrame = CreateFrame("Frame", "JZAddonRadialWheel", UIParent)
+    wheelFrame = CreateFrame("Frame", "SCARadialWheel", UIParent)
     wheelFrame:SetSize(WHEEL_DIAMETER, WHEEL_DIAMETER)
     wheelFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
     wheelFrame:SetFrameStrata("FULLSCREEN_DIALOG")
@@ -1466,7 +1466,7 @@ local function EnsureWheelFrame()
         ProcessAnalogStick(x or 0, y or 0, mag, cfg and cfg.deadzone or 0.30)
     end)
 
-    -- Live polling: OPie-style cursor delta tracking (in Cursor / Combat-Auto mode) OR direct stick polling
+    -- Live polling: cursor delta tracking (in Cursor / Combat-Auto mode) OR direct stick polling
     wheelFrame:SetScript("OnUpdate", function(self, elapsed)
         if not activeRadialID then
             self:Hide()
@@ -1575,7 +1575,7 @@ end
 -- Secure Handler Control Frame & Trigger Buttons (Hold -> Aim -> Release)
 ------------------------------------------------------------------------
 
--- Restricted-environment OnClick wrapper snippet for every JZRadialTrigger<N> button!
+-- Restricted-environment OnClick wrapper snippet for every SCARadialTrigger<N> button!
 -- Supports:
 --   1. Hold-Release mode (button == "LeftButton"):
 --      - down == true  -> opens wheel, sets temporary stick-axis bindings, suppresses action (returns false)
@@ -1841,15 +1841,15 @@ local TRIGGER_PRECLICK_SNIPPET = [=[
 local function EnsureSecureSystem()
     if secureControl then return end
 
-    secureControl = CreateFrame("Frame", "JZAddonRadialControl", UIParent, "SecureHandlerBaseTemplate")
+    secureControl = CreateFrame("Frame", "SCARadialControl", UIParent, "SecureHandlerBaseTemplate")
     -- Keep secureControl full-screen and visible (non-interactive) so control:GetMousePosition()
     -- returns normalized 0..1 screen coordinates inside the RestrictedEnvironment during combat!
     secureControl:SetAllPoints(UIParent)
     secureControl:EnableMouse(false)
     secureControl:Show()
 
-    directBindOwner = CreateFrame("Frame", "JZAddonRadialDirectBindOwner", UIParent)
-    slotBindOwner = CreateFrame("Frame", "JZAddonRadialSlotBindOwner", UIParent)
+    directBindOwner = CreateFrame("Frame", "SCARadialDirectBindOwner", UIParent)
+    slotBindOwner = CreateFrame("Frame", "SCARadialSlotBindOwner", UIParent)
 
     function secureControl:OnRadialOpen(radialID, isToggle)
         local radial = ns.GetRadialByID(radialID)
@@ -1959,7 +1959,7 @@ local function EnsureSecureSystem()
 
     -- Pre-create the pool of MAX_RADIALS secure action trigger buttons (out of combat at login)
     for id = 1, MAX_RADIALS do
-        local btn = CreateFrame("Button", "JZRadialTrigger" .. id, UIParent, "SecureActionButtonTemplate")
+        local btn = CreateFrame("Button", "SCARadialTrigger" .. id, UIParent, "SecureActionButtonTemplate")
         btn:Hide()
         btn:RegisterForClicks("AnyDown", "AnyUp")
         -- Critical for WoW 10.0+ / Forever: enables typerelease on KeyUp regardless of ActionButtonUseKeyDown!
@@ -2066,13 +2066,13 @@ local function GetRadialIDFromActionSlot(actionSlot)
     end
     local mName, _, mBody = GetMacroInfo(id)
     if type(mBody) == "string" then
-        local trigID = mBody:match("JZRadialTrigger(%d+)")
+        local trigID = mBody:match("SCARadialTrigger(%d+)")
         if trigID then
             return tonumber(trigID)
         end
     end
     if type(mName) == "string" then
-        local nameID = mName:match("^JZRad(%d+)$")
+        local nameID = mName:match("^SCARad(%d+)$")
         if nameID then
             return tonumber(nameID)
         end
@@ -2153,7 +2153,7 @@ local function CollectAllBindingMaps()
         if type(cmd) ~= "string" or cmd == "" or type(key) ~= "string" or key == "" then
             return
         end
-        if cmd:find("JZRadialTrigger", 1, true) then
+        if cmd:find("SCARadialTrigger", 1, true) then
             return
         end
         cmdToKeys[cmd] = cmdToKeys[cmd] or {}
@@ -2248,7 +2248,7 @@ local function CollectAllActionButtons()
                 end)
                 if okType and not IsSecret(objType) and (objType == "CheckButton" or objType == "Button") then
                     local bName = SafeGetFrameName(frame) or ""
-                    if not bName:find("^JZRadial") then
+                    if not bName:find("^SCARadial") then
                         local act = GetButtonActionSlot(frame)
                         if act then
                             local okCmd, cmd = pcall(function()
@@ -2484,7 +2484,7 @@ function ns.RadialTestBindingKeySupported(keyString)
         return false
     end
     local probeOwner = CreateFrame("Frame")
-    local ok = pcall(SetOverrideBindingClick, probeOwner, true, keyString, "JZRadialTrigger1", "LeftButton")
+    local ok = pcall(SetOverrideBindingClick, probeOwner, true, keyString, "SCARadialTrigger1", "LeftButton")
     local boundCmd = ""
     if ok then
         local okGet, cmd = pcall(GetBindingAction, keyString, true)
@@ -2493,14 +2493,14 @@ function ns.RadialTestBindingKeySupported(keyString)
         end
     end
     pcall(ClearOverrideBindings, probeOwner)
-    return boundCmd:find("JZRadialTrigger1", 1, true) ~= nil
+    return boundCmd:find("SCARadialTrigger1", 1, true) ~= nil
 end
 
 local logCopyFrame
 
 function ns.ShowRadialLogPopup(text, customTitle)
     if not logCopyFrame then
-        local f = CreateFrame("Frame", "JZAddonRadialLogPopup", UIParent)
+        local f = CreateFrame("Frame", "SCARadialLogPopup", UIParent)
         f:SetSize(520, 360)
         f:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
         f:SetFrameStrata("FULLSCREEN_DIALOG")
@@ -2538,7 +2538,7 @@ function ns.ShowRadialLogPopup(text, customTitle)
         selectBtn:SetPoint("RIGHT", closeBtn, "LEFT", -6, 0)
         selectBtn:SetText("Select All")
 
-        local scroll = CreateFrame("ScrollFrame", "JZAddonRadialLogScroll", f, "UIPanelScrollFrameTemplate")
+        local scroll = CreateFrame("ScrollFrame", "SCARadialLogScroll", f, "UIPanelScrollFrameTemplate")
         scroll:SetPoint("TOPLEFT", f, "TOPLEFT", 10, -36)
         scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -30, 10)
 
@@ -2558,7 +2558,7 @@ function ns.ShowRadialLogPopup(text, customTitle)
         end)
 
         if UISpecialFrames then
-            table.insert(UISpecialFrames, "JZAddonRadialLogPopup")
+            table.insert(UISpecialFrames, "SCARadialLogPopup")
         end
 
         logCopyFrame = f
@@ -2566,7 +2566,7 @@ function ns.ShowRadialLogPopup(text, customTitle)
 
     local content = text
     if not content or content == "" then
-        local log = (JZAddonDB and JZAddonDB.debugLog) or {}
+        local log = (SCADB and SCADB.debugLog) or {}
         content = (#log > 0) and table.concat(log, "\n") or "(Log is empty. Run /ski radial inspect first.)"
     end
 
@@ -2579,22 +2579,22 @@ function ns.ShowRadialLogPopup(text, customTitle)
     logCopyFrame.edit:HighlightText()
 end
 
--- Append a timestamped line to JZAddonDB.debugLog (saved to WTF/.../SavedVariables/jz_addon.lua on /reload!)
+-- Append a timestamped line to SCADB.debugLog (saved to WTF/.../SavedVariables/sca.lua on /reload!)
 function ns.AppendRadialLog(line)
-    JZAddonDB = JZAddonDB or {}
-    JZAddonDB.debugLog = JZAddonDB.debugLog or {}
-    local log = JZAddonDB.debugLog
+    SCADB = SCADB or {}
+    SCADB.debugLog = SCADB.debugLog or {}
+    local log = SCADB.debugLog
     table.insert(log, string.format("[%.2f] %s", GetTime and GetTime() or 0, tostring(line)))
     while #log > 150 do
         table.remove(log, 1)
     end
 end
 
--- Diagnostic helper: saves full gamepad, modifier, stick, and action bar report to SavedVariables (JZAddonDB.debugLog)
+-- Diagnostic helper: saves full gamepad, modifier, stick, and action bar report to SavedVariables (SCADB.debugLog)
 function ns.InspectRadialGamePad()
-    JZAddonDB = JZAddonDB or {}
-    JZAddonDB.debugLog = {}
-    local out = JZAddonDB.debugLog
+    SCADB = SCADB or {}
+    SCADB.debugLog = {}
+    local out = SCADB.debugLog
     local function Log(s)
         table.insert(out, tostring(s))
     end
