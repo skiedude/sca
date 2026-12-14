@@ -34,5 +34,5 @@ Personal World of Warcraft: Forever addon featuring controller-first custom radi
 ## Installing on Steam Deck with WoWDeck
 
 1. Open **WoWDeck** in Steam Deck Game Mode.
-2. Add/install via **GitHub** using this repository URL: `https://github.com/skiedude/sca`.
-3. Whenever a new `v*` tag is pushed, GitHub Actions automatically packages `sca-<tag>.zip` (containing the `sca/` folder) and `release.json` as a GitHub Release so WoWDeck can install and update it cleanly.
+2. In **Install from URL**, enter **`skiedude/sca`** (or `https://github.com/skiedude/sca`).
+3. Whenever a new `v*` tag is pushed, GitHub Actions automatically packages `sca-<tag>-forever.zip` (containing the `sca/` folder) and `release.json` (`flavor: "forever"`, `interface: 16001`) as a GitHub Release so WoWDeck can install and update it cleanly.

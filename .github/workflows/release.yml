@@ -40,7 +40,7 @@ jobs:
         run: |
           mkdir -p dist/sca
           cp sca.toc *.lua dist/sca/
-          ZIP_NAME="sca-${{ steps.meta.outputs.tag }}.zip"
+          ZIP_NAME="sca-${{ steps.meta.outputs.tag }}-forever.zip"
           (cd dist && zip -r "../${ZIP_NAME}" sca)
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
 
@@ -54,7 +54,7 @@ jobs:
                 "nolib": false,
                 "metadata": [
                   {
-                    "flavor": "classic",
+                    "flavor": "forever",
                     "interface": ${{ steps.meta.outputs.interface }}
                   }
                 ]
