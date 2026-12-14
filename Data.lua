@@ -183,3 +183,43 @@ ns.ZoneLevelsByName["shendralas"] = ns.ZoneLevelsByID[2652]
 ns.ZoneLevelsByName["shen'dralar"] = ns.ZoneLevelsByID[2652]
 ns.ZoneLevelsByName["zephras isle"] = ns.ZoneLevelsByID[2991]
 
+------------------------------------------------------------------------
+-- Radial Menu Presets (Committed to Repo for Steam Deck / Multi-Device Sync)
+--
+-- Workflow:
+--   1. Edit your radials in-game (/ski radial), then click "Export Lua"
+--      (or run /ski radial export) and press Ctrl+C.
+--   2. Paste/replace your class block below, commit, tag & push to GitHub.
+--   3. Update the addon via WoWDeck on Steam Deck:
+--      - Fresh characters automatically load their class presets on login.
+--      - Existing characters can click "Load Presets" (/ski radial presets)
+--        to pull in newly added presets without overwriting local edits
+--        (Shift-click or /ski radial presets overwrite to overwrite matches).
+------------------------------------------------------------------------
+ns.RadialPresets = ns.RadialPresets or {}
+
+ns.RadialPresets.SHAMAN = {
+    {
+        name = "Weapons/shields",
+        slots = {
+            [1] = { kind = "spell", id = 8024, name = "Flametongue Weapon" },
+            [2] = { kind = "spell", id = 8033, name = "Frostbrand Weapon" },
+            [3] = { kind = "spell", id = 8017, name = "Rockbiter Weapon" },
+            [4] = { kind = "spell", id = 325,  name = "Lightning Shield" },
+            [5] = { kind = "spell", id = 2008, name = "Ancestral Spirit" },
+        },
+    },
+    {
+        name = "Earth Totems",
+        slots = {
+            [1] = { kind = "spell", id = 2484, name = "Earthbind Totem" },
+            [2] = { kind = "spell", id = 8154, name = "Stoneskin Totem" },
+            [3] = { kind = "spell", id = 8075, name = "Strength of Earth Totem" },
+            [4] = { kind = "spell", id = 8166, name = "Poison Cleansing Totem" },
+            [5] = { kind = "spell", id = 8143, name = "Tremor Totem" },
+            [7] = { kind = "spell", id = 6390, name = "Stoneclaw Totem" },
+        },
+    },
+}
+
+

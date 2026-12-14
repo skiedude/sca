@@ -260,6 +260,27 @@ SlashCmdList["SKIEDUDE"] = function(msg)
             local sc = math.max(0.6, math.min(1.6, tonumber(arg)))
             ns.db.radials.scale = sc
             ns.Print(string.format("Radial wheel scale set to |cffffff00%.0f%%|r", sc * 100))
+        elseif sub == "export" or sub == "preset" then
+            if ns.ExportRadialPresetsLua then
+                local aLow = (arg or ""):lower()
+                if aLow == "one" or aLow == "current" then
+                    local curID = ns.GetSelectedRadialID and ns.GetSelectedRadialID()
+                    ns.ExportRadialPresetsLua(curID)
+                elseif tonumber(arg) then
+                    ns.ExportRadialPresetsLua(tonumber(arg))
+                else
+                    ns.ExportRadialPresetsLua()
+                end
+            end
+        elseif sub == "presets" or sub == "load" or sub == "import" then
+            if ns.LoadClassRadialPresets then
+                local aLow = (arg or ""):lower()
+                local overwrite = (aLow == "overwrite" or aLow == "force" or aLow == "reset")
+                ns.LoadClassRadialPresets(overwrite, false)
+                if ns.RefreshRadialConfigUI then
+                    ns.RefreshRadialConfigUI()
+                end
+            end
         elseif sub == "inspect" or sub == "debug" then
             if ns.InspectRadialGamePad then ns.InspectRadialGamePad() end
         elseif sub == "log" or sub == "copy" then
@@ -289,6 +310,8 @@ SlashCmdList["SKIEDUDE"] = function(msg)
         print("  |cffffff00/ski options|r - Open Interface > AddOns > Skiedude Custom Addon settings")
         print("  |cffffff00/ski zoom [1.0-4.0]|r - Toggle or set extended max camera zoom distance")
         print("  |cffffff00/ski radial|r - Open the Custom Controller Radials editor")
+        print("  |cffffff00/ski radial export [one|#]|r - Export radials as Lua preset code for Data.lua")
+        print("  |cffffff00/ski radial presets [overwrite]|r - Load missing class presets from Data.lua")
         print("  |cffffff00/ski radial stick right|left|r - Choose aiming stick (default: right)")
         print("  |cffffff00/ski radial inspect|r - Open copyable gamepad & radial diagnostics")
         print("  |cffffff00/ski totems|r - Open the Shaman Call of the Elements radial swapper")

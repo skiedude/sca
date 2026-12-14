@@ -40,7 +40,7 @@ jobs:
         run: |
           mkdir -p dist/jz_addon
           cp jz_addon.toc *.lua dist/jz_addon/
-          ZIP_NAME="Skiedude-Custom-Addon-${{ steps.meta.outputs.tag }}.zip"
+          ZIP_NAME="sca-${{ steps.meta.outputs.tag }}.zip"
           (cd dist && zip -r "../${ZIP_NAME}" jz_addon)
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
 

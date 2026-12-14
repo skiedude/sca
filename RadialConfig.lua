@@ -665,9 +665,64 @@ local function EnsureConfigFrame()
     end)
     f.delBtn = delBtn
 
+    local exportBtn = CreateFlatButton(leftPanel, 82, 22, "Export Lua")
+    exportBtn.label:SetFont(FONT_FACE, 10, "OUTLINE")
+    exportBtn:SetPoint("BOTTOMLEFT", leftPanel, "BOTTOMLEFT", 6, 32)
+    exportBtn:SetScript("OnClick", function()
+        if IsShiftKeyDown and IsShiftKeyDown() then
+            local r = GetCurrentRadial()
+            if r then
+                ns.ExportRadialPresetsLua(r.id)
+                return
+            end
+        end
+        ns.ExportRadialPresetsLua()
+    end)
+    exportBtn:SetScript("OnEnter", function(self)
+        self.bg:SetColorTexture(0.24, 0.23, 0.28, 1.0)
+        self.border:SetColorTexture(0.95, 0.80, 0.30, 1.0)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Export Radial Presets (Lua)", 1, 0.85, 0.2)
+        GameTooltip:AddLine("Click: Export ALL radials for this class as ready-to-paste Lua for Data.lua (Ctrl+C -> commit & push for Steam Deck).", 0.88, 0.88, 0.90, true)
+        GameTooltip:AddLine("Shift-Click: Export only the currently selected radial.", 0.65, 0.90, 0.65, true)
+        GameTooltip:Show()
+    end)
+    exportBtn:SetScript("OnLeave", function(self)
+        self.bg:SetColorTexture(0.16, 0.16, 0.20, 0.95)
+        self.border:SetColorTexture(0.45, 0.40, 0.25, 0.85)
+        GameTooltip:Hide()
+    end)
+    f.exportBtn = exportBtn
+
+    local loadPresetsBtn = CreateFlatButton(leftPanel, 82, 22, "Load Presets")
+    loadPresetsBtn.label:SetFont(FONT_FACE, 10, "OUTLINE")
+    loadPresetsBtn:SetPoint("BOTTOMRIGHT", leftPanel, "BOTTOMRIGHT", -6, 32)
+    loadPresetsBtn:SetScript("OnClick", function()
+        local overwrite = IsShiftKeyDown and IsShiftKeyDown() or false
+        if ns.LoadClassRadialPresets then
+            ns.LoadClassRadialPresets(overwrite, false)
+            RefreshConfigUI()
+        end
+    end)
+    loadPresetsBtn:SetScript("OnEnter", function(self)
+        self.bg:SetColorTexture(0.24, 0.23, 0.28, 1.0)
+        self.border:SetColorTexture(0.95, 0.80, 0.30, 1.0)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Load Class Presets from Data.lua", 1, 0.85, 0.2)
+        GameTooltip:AddLine("Click: Adds any missing presets from Data.lua without overwriting your local edits.", 0.88, 0.88, 0.90, true)
+        GameTooltip:AddLine("Shift-Click: Overwrite matching radial names with the repo presets.", 1.0, 0.75, 0.45, true)
+        GameTooltip:Show()
+    end)
+    loadPresetsBtn:SetScript("OnLeave", function(self)
+        self.bg:SetColorTexture(0.16, 0.16, 0.20, 0.95)
+        self.border:SetColorTexture(0.45, 0.40, 0.25, 0.85)
+        GameTooltip:Hide()
+    end)
+    f.loadPresetsBtn = loadPresetsBtn
+
     local listScroll = CreateFrame("ScrollFrame", "JZRadialListScroll", leftPanel, "UIPanelScrollFrameTemplate")
     listScroll:SetPoint("TOPLEFT", leftPanel, "TOPLEFT", 5, -26)
-    listScroll:SetPoint("BOTTOMRIGHT", leftPanel, "BOTTOMRIGHT", -24, 34)
+    listScroll:SetPoint("BOTTOMRIGHT", leftPanel, "BOTTOMRIGHT", -24, 60)
 
     local listContent = CreateFrame("Frame", nil, listScroll)
     listContent:SetSize(150, 1)
@@ -1136,6 +1191,8 @@ local function EnsureConfigFrame()
         for _, row in ipairs(f.listRows) do
             Add(row)
         end
+        Add(f.exportBtn)
+        Add(f.loadPresetsBtn)
         Add(f.newBtn)
         Add(f.delBtn)
 
@@ -1570,6 +1627,16 @@ RefreshConfigUI = function()
             configFrame.simpleTip:SetText("|cffffd84a[D-Pad]|r Move   |cffffd84a[A]|r Select / Click   |cffffd84a[X]|r Clear Slot   |cffffd84a[B]|r Back / Close")
         end
     end
+end
+
+function ns.RefreshRadialConfigUI()
+    if configFrame and configFrame:IsShown() then
+        RefreshConfigUI()
+    end
+end
+
+function ns.GetSelectedRadialID()
+    return selectedRadialID
 end
 
 function ns.ToggleRadialConfig()

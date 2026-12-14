@@ -684,6 +684,232 @@ function ns.DeleteRadial(id)
 end
 
 ------------------------------------------------------------------------
+-- Radial Presets: Export to Ready-to-Paste Lua & Non-Destructive Load
+------------------------------------------------------------------------
+
+local function EscapeLuaString(str)
+    str = tostring(str or "")
+    str = str:gsub("\\", "\\\\")
+    str = str:gsub("\"", "\\\"")
+    str = str:gsub("\r", "\\r")
+    str = str:gsub("\n", "\\n")
+    return "\"" .. str .. "\""
+end
+
+local function FormatPresetEntryLua(radial, indent)
+    local ind = indent or "    "
+    local lines = {}
+    table.insert(lines, ind .. "{")
+    table.insert(lines, ind .. "    name = " .. EscapeLuaString(radial.name or "Radial") .. ",")
+    table.insert(lines, ind .. "    slots = {")
+    for idx = 0, OUTER_SLOTS do
+        local e = radial.slots and radial.slots[idx]
+        if e then
+            local parts = {
+                "kind = " .. EscapeLuaString(e.kind or "spell"),
+            }
+            if type(e.id) == "number" then
+                table.insert(parts, "id = " .. tostring(e.id))
+            elseif type(e.id) == "string" and e.id ~= "" then
+                table.insert(parts, "id = " .. EscapeLuaString(e.id))
+            end
+            if type(e.name) == "string" and e.name ~= "" then
+                table.insert(parts, "name = " .. EscapeLuaString(e.name))
+            end
+            table.insert(lines, string.format("%s        [%d] = { %s },", ind, idx, table.concat(parts, ", ")))
+        end
+    end
+    table.insert(lines, ind .. "    },")
+    table.insert(lines, ind .. "},")
+    return table.concat(lines, "\n")
+end
+
+local function GetPlayerClassFile()
+    if UnitClass then
+        local _, classFile = UnitClass("player")
+        if type(classFile) == "string" and classFile ~= "" then
+            return classFile:upper()
+        end
+    end
+    return "ALL"
+end
+
+function ns.BuildRadialPresetsLua(onlyRadialID)
+    local classFile = GetPlayerClassFile()
+    local lines = {}
+
+    if onlyRadialID then
+        local r = ns.GetRadialByID(onlyRadialID)
+        if not r then
+            return nil, "No radial found with ID " .. tostring(onlyRadialID)
+        end
+        table.insert(lines, "-- Paste this entry inside ns.RadialPresets." .. classFile .. " in Data.lua:")
+        table.insert(lines, FormatPresetEntryLua(r, "    "))
+        return table.concat(lines, "\n"), classFile
+    end
+
+    local list = ns.GetRadialsList()
+    table.insert(lines, "-- Paste into Data.lua (replaces ns.RadialPresets." .. classFile .. "):")
+    table.insert(lines, "ns.RadialPresets." .. classFile .. " = {")
+    for _, r in ipairs(list) do
+        table.insert(lines, FormatPresetEntryLua(r, "    "))
+    end
+    table.insert(lines, "}")
+    return table.concat(lines, "\n"), classFile
+end
+
+function ns.ExportRadialPresetsLua(onlyRadialID)
+    local code, classOrErr = ns.BuildRadialPresetsLua(onlyRadialID)
+    if not code then
+        ns.Print("|cffff5555Export failed:|r " .. tostring(classOrErr))
+        return nil
+    end
+    local title
+    if onlyRadialID then
+        title = "|cff00ccffSkiedude Custom Addon|r  Export Single Preset  |cffaaaaaa(Ctrl+C, paste into Data.lua)|r"
+    else
+        title = "|cff00ccffSkiedude Custom Addon|r  Export " .. tostring(classOrErr) .. " Presets  |cffaaaaaa(Ctrl+C, paste into Data.lua)|r"
+    end
+    ns.ShowRadialLogPopup(code, title)
+    ns.Print("Preset Lua exported (highlighted & ready for |cffffff00Ctrl+C|r — paste into |cffffff00Data.lua|r).")
+    return code
+end
+
+local function ClonePresetSlots(presetSlots)
+    local cloned = {}
+    if type(presetSlots) ~= "table" then
+        return cloned
+    end
+    for idx = 0, OUTER_SLOTS do
+        local src = presetSlots[idx]
+        if type(src) == "table" then
+            local entry = {
+                kind = src.kind or "spell",
+                id = src.id,
+                name = src.name or "",
+                icon = src.icon,
+            }
+            local resolved = ns.RadialResolveEntry(entry)
+            if resolved then
+                if entry.name == "" and resolved.name and resolved.name ~= "" then
+                    entry.name = resolved.name
+                end
+                entry.icon = resolved.icon or entry.icon or DEFAULT_ICON
+            else
+                entry.icon = entry.icon or DEFAULT_ICON
+            end
+            cloned[idx] = entry
+        end
+    end
+    return cloned
+end
+
+function ns.LoadClassRadialPresets(overwrite, silent)
+    local presetsRoot = ns.RadialPresets
+    if type(presetsRoot) ~= "table" then
+        if not silent then
+            ns.Print("No radial presets are defined in Data.lua yet.")
+        end
+        return 0, 0, 0
+    end
+
+    local classFile = GetPlayerClassFile()
+    local sourcePresets = {}
+    if type(presetsRoot[classFile]) == "table" then
+        for _, p in ipairs(presetsRoot[classFile]) do
+            table.insert(sourcePresets, p)
+        end
+    end
+    if classFile ~= "ALL" and type(presetsRoot.ALL) == "table" then
+        for _, p in ipairs(presetsRoot.ALL) do
+            table.insert(sourcePresets, p)
+        end
+    end
+
+    if #sourcePresets == 0 then
+        if not silent then
+            ns.Print("No radial presets found in Data.lua for class |cffffff00" .. classFile .. "|r.")
+        end
+        return 0, 0, 0
+    end
+
+    local list = ns.GetRadialsList()
+    local byName = {}
+    for _, r in ipairs(list) do
+        if type(r.name) == "string" and r.name ~= "" then
+            byName[r.name:lower()] = r
+        end
+    end
+
+    local added, updated, skipped = 0, 0, 0
+    local changedRadials = {}
+
+    for _, preset in ipairs(sourcePresets) do
+        if type(preset) == "table" and type(preset.name) == "string" and preset.name ~= "" then
+            local key = preset.name:lower()
+            local existing = byName[key]
+            if existing then
+                if overwrite then
+                    existing.slots = ClonePresetSlots(preset.slots)
+                    updated = updated + 1
+                    table.insert(changedRadials, existing)
+                else
+                    skipped = skipped + 1
+                end
+            else
+                if #list < MAX_RADIALS then
+                    local used = {}
+                    for _, r in ipairs(list) do
+                        used[r.id] = true
+                    end
+                    local nextID = nil
+                    for id = 1, MAX_RADIALS do
+                        if not used[id] then
+                            nextID = id
+                            break
+                        end
+                    end
+                    if nextID then
+                        local newRadial = {
+                            id = nextID,
+                            name = preset.name,
+                            binding = nil,
+                            macroName = "JZRad" .. nextID,
+                            slots = ClonePresetSlots(preset.slots),
+                        }
+                        table.insert(list, newRadial)
+                        byName[key] = newRadial
+                        added = added + 1
+                        table.insert(changedRadials, newRadial)
+                    end
+                end
+            end
+        end
+    end
+
+    if added > 0 or updated > 0 then
+        ns.SyncAllRadials()
+        if not InCombatLockdown() then
+            for _, r in ipairs(changedRadials) do
+                ns.CreateOrUpdateRadialMacro(r, false)
+            end
+        end
+    end
+
+    if not silent then
+        if added == 0 and updated == 0 then
+            ns.Print(string.format("All %d %s preset(s) already exist locally. (Hold Shift + click Load Presets or run |cffffff00/ski radial presets overwrite|r to overwrite matches.)",
+                skipped, classFile))
+        else
+            ns.Print(string.format("Presets loaded for |cffffff00%s|r: |cff55ff55%d added|r, |cffffff00%d updated|r, %d kept as-is.",
+                classFile, added, updated, skipped))
+        end
+    end
+
+    return added, updated, skipped
+end
+
+------------------------------------------------------------------------
 -- Macro Generation (Drag onto Normal Controller Action Bars!)
 ------------------------------------------------------------------------
 
@@ -2272,7 +2498,7 @@ end
 
 local logCopyFrame
 
-function ns.ShowRadialLogPopup(text)
+function ns.ShowRadialLogPopup(text, customTitle)
     if not logCopyFrame then
         local f = CreateFrame("Frame", "JZAddonRadialLogPopup", UIParent)
         f:SetSize(520, 360)
@@ -2299,6 +2525,7 @@ function ns.ShowRadialLogPopup(text)
         title:SetFont(FONT_FACE, 13, "OUTLINE")
         title:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -10)
         title:SetText("|cff00ccffSkiedude Custom Addon|r  Diagnostic Log  |cffaaaaaa(Press Ctrl+C to copy, ESC to close)|r")
+        f.titleText = title
 
         local closeBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
         closeBtn:SetSize(64, 22)
@@ -2343,6 +2570,9 @@ function ns.ShowRadialLogPopup(text)
         content = (#log > 0) and table.concat(log, "\n") or "(Log is empty. Run /ski radial inspect first.)"
     end
 
+    if logCopyFrame.titleText then
+        logCopyFrame.titleText:SetText(customTitle or "|cff00ccffSkiedude Custom Addon|r  Diagnostic Log  |cffaaaaaa(Press Ctrl+C to copy, ESC to close)|r")
+    end
     logCopyFrame:Show()
     logCopyFrame.edit:SetText(content)
     logCopyFrame.edit:SetFocus()
@@ -2462,6 +2692,19 @@ function ns.InitRadials()
 
     EnsureSecureSystem()
     EnsureWheelFrame()
+
+    -- Auto-load committed class presets on fresh characters (e.g. first login on Steam Deck via WoWDeck)
+    ns.charDB = ns.charDB or ns.GetCharDB()
+    if not ns.charDB.presetsInitialized then
+        local existing = ns.GetRadialsList()
+        if #existing == 0 then
+            local added = ns.LoadClassRadialPresets(false, true)
+            if added and added > 0 then
+                ns.Print("Auto-loaded |cff55ff55" .. added .. "|r class radial preset(s) from Data.lua! Open |cffffff00/ski radial|r to put them on your action bar.")
+            end
+        end
+        ns.charDB.presetsInitialized = true
+    end
 
     local ev = CreateFrame("Frame")
     ev:RegisterEvent("PLAYER_REGEN_ENABLED")
