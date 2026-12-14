@@ -939,6 +939,25 @@ function ns.CreateOrUpdateRadialMacro(radial, pickupToCursor)
     local body = string.format("#showtooltip%s\n/click SCARadialTrigger%d macro 1", tooltipTarget, radial.id)
 
     local existingIdx = GetMacroIndexByName and GetMacroIndexByName(macroName) or 0
+    -- Also find any legacy radial macro for this ID by its trigger click line and rename it in place
+    -- so existing action bar placements stay intact!
+    if (not existingIdx or existingIdx == 0) and GetNumMacros and GetMacroInfo then
+        local numGlobal, numChar = GetNumMacros()
+        local suffix = "RadialTrigger" .. tostring(radial.id)
+        local function FindLegacyInRange(startIdx, endIdx)
+            for idx = startIdx, endIdx do
+                local _, _, mBody = GetMacroInfo(idx)
+                if type(mBody) == "string" and mBody:find(suffix .. " ", 1, true) then
+                    return idx
+                end
+            end
+            return 0
+        end
+        existingIdx = FindLegacyInRange(121, 120 + (numChar or 0))
+        if existingIdx == 0 then
+            existingIdx = FindLegacyInRange(1, numGlobal or 0)
+        end
+    end
     if existingIdx and existingIdx > 0 then
         EditMacro(existingIdx, macroName, iconArg, body)
     else
@@ -2430,11 +2449,9 @@ function ns.SyncAllRadials()
         radial.binding = nil
         ConfigureTriggerButton(radial)
 
-        -- Keep existing macro icon/tooltip fresh if macro already exists
-        local macroName = ns.GetRadialMacroName(radial)
-        if GetMacroIndexByName and macroName and GetMacroIndexByName(macroName) > 0 then
-            ns.CreateOrUpdateRadialMacro(radial, false)
-        end
+        -- Keep existing macro icon/tooltip fresh, and rename/create SCARad<id> automatically
+        radial.macroName = "SCARad" .. tostring(radial.id)
+        ns.CreateOrUpdateRadialMacro(radial, false)
     end
 
     ns.ScanActionBarRadials()

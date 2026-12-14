@@ -215,9 +215,23 @@ ns.RadialPresets.SHAMAN = {
             [1] = { kind = "spell", id = 2484, name = "Earthbind Totem" },
             [2] = { kind = "spell", id = 8154, name = "Stoneskin Totem" },
             [3] = { kind = "spell", id = 8075, name = "Strength of Earth Totem" },
-            [4] = { kind = "spell", id = 8166, name = "Poison Cleansing Totem" },
             [5] = { kind = "spell", id = 8143, name = "Tremor Totem" },
             [7] = { kind = "spell", id = 6390, name = "Stoneclaw Totem" },
+        },
+    },
+    {
+        name = "Water Totems",
+        slots = {
+            [1] = { kind = "spell", id = 5394, name = "Healing Stream Totem" },
+            [2] = { kind = "spell", id = 8166, name = "Poison Cleansing Totem" },
+        },
+    },
+    {
+        name = "Recall",
+        slots = {
+            [1] = { kind = "spell", id = 66842,  name = "Call of the Elements" },
+            [3] = { kind = "spell", id = 437009, name = "Totemic Call" },
+            [5] = { kind = "spell", id = 36936,  name = "Totemic Recall" },
         },
     },
 }
