@@ -2490,9 +2490,10 @@ function ns.SyncAllRadials()
 
     local cfg = ns.db and ns.db.radials or {}
 
-    -- Always enable GamePadStickAxisButtons=1 when radials are enabled so Right Stick
-    -- release-to-cast works out of the box on fresh installs (including Steam Deck)
-    if cfg.enabled ~= false and cfg.inCombatStickButtons ~= false then
+    -- Always enable GamePadStickAxisButtons=1 whenever radials are enabled so Right Stick
+    -- release-to-cast works reliably on every device (even if an older SavedVariables had false)
+    if cfg.enabled ~= false then
+        cfg.inCombatStickButtons = true
         SafeSetCVar("GamePadStickAxisButtons", "1")
     end
 
@@ -2612,9 +2613,11 @@ function ns.ShowRadialLogPopup(text, customTitle)
         border:SetColorTexture(0.65, 0.55, 0.28, 0.95)
 
         local title = f:CreateFontString(nil, "OVERLAY")
-        title:SetFont(FONT_FACE, 13, "OUTLINE")
+        title:SetFont(FONT_FACE, 12, "OUTLINE")
         title:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -10)
-        title:SetText("|cff00ccffSkiedude Custom Addon|r  Diagnostic Log  |cffaaaaaa(Press Ctrl+C to copy, ESC to close)|r")
+        title:SetJustifyH("LEFT")
+        title:SetWordWrap(false)
+        title:SetText("|cff00ccffSkiedude Custom Addon|r  Diagnostic Log  |cffaaaaaa(Ctrl+C to copy)|r")
         f.titleText = title
 
         local closeBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
@@ -2627,6 +2630,7 @@ function ns.ShowRadialLogPopup(text, customTitle)
         selectBtn:SetSize(80, 22)
         selectBtn:SetPoint("RIGHT", closeBtn, "LEFT", -6, 0)
         selectBtn:SetText("Select All")
+        title:SetPoint("RIGHT", selectBtn, "LEFT", -8, 0)
 
         local scroll = CreateFrame("ScrollFrame", "SCARadialLogScroll", f, "UIPanelScrollFrameTemplate")
         scroll:SetPoint("TOPLEFT", f, "TOPLEFT", 10, -36)
