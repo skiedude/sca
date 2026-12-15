@@ -1200,26 +1200,33 @@ local function CreateWheelSlotWidget(parent, slotIndex, size)
     return slot
 end
 
-local function SetWheelSelection(newSlot)
+local function SetWheelSelection(newSlot, isArmed)
     if not wheelFrame then return end
     newSlot = tonumber(newSlot) or 0
     if newSlot < 0 or newSlot > OUTER_SLOTS then
         newSlot = 0
     end
+    local armed = isArmed ~= false
 
     activeSelectedSlot = newSlot
     local radial = ns.GetRadialByID(activeRadialID)
 
-    -- Update outer slot visuals
+    -- Update outer slot visuals:
+    --   Armed (sca-sticky locked) = bright gold glow + scale up (100% guaranteed to cast on release!)
+    --   Preview (stick tilted but not yet past WoW's axis-button threshold) = subtle cyan border
     for i = 1, OUTER_SLOTS do
         local sw = wheelFrame.slots[i]
         local hasEntry = radial and radial.slots and radial.slots[i] ~= nil
         local isSelected = (newSlot == i)
 
-        if isSelected then
+        if isSelected and armed then
             sw:SetScale(1.16)
             sw.border:SetColorTexture(1.0, 0.85, 0.25, 1.0)
-            sw.glow:SetColorTexture(1.0, 0.82, 0.15, hasEntry and 0.42 or 0.18)
+            sw.glow:SetColorTexture(1.0, 0.82, 0.15, hasEntry and 0.45 or 0.18)
+        elseif isSelected and not armed then
+            sw:SetScale(1.05)
+            sw.border:SetColorTexture(0.35, 0.85, 1.0, 0.90)
+            sw.glow:SetColorTexture(0.25, 0.80, 1.0, 0.16)
         else
             sw:SetScale(1.0)
             if hasEntry then
@@ -1247,7 +1254,7 @@ local function SetWheelSelection(newSlot)
         end
     else
         centerWidget:SetScale(1.0)
-        centerWidget.border:SetColorTexture(0.68, 0.58, 0.36, 0.95)
+        centerWidget.border:SetColorTexture(armed and 0.95 or 0.45, armed and 0.80 or 0.72, armed and 0.30 or 0.82, 0.95)
         centerWidget.glow:SetColorTexture(1.0, 0.82, 0.15, 0.0)
     end
 
@@ -1255,7 +1262,7 @@ local function SetWheelSelection(newSlot)
     if aimedEntry then
         local resolved = ns.RadialResolveEntry(aimedEntry)
         centerWidget.icon:SetTexture(resolved and resolved.icon or DEFAULT_ICON)
-        centerWidget.icon:SetAlpha(newSlot > 0 and 0.92 or 1.0)
+        centerWidget.icon:SetAlpha(newSlot > 0 and (armed and 0.96 or 0.55) or 1.0)
         centerWidget.icon:Show()
     else
         centerWidget.icon:Hide()
@@ -1265,6 +1272,11 @@ local function SetWheelSelection(newSlot)
     if newSlot > 0 and wheelFrame.pointer then
         wheelFrame.pointer:ClearAllPoints()
         wheelFrame.pointer:SetPoint("CENTER", wheelFrame, "CENTER", SLOT_UNIT_DX[newSlot] * 40, SLOT_UNIT_DY[newSlot] * 40)
+        if armed then
+            wheelFrame.pointer:SetColorTexture(1.0, 0.86, 0.25, 0.98)
+        else
+            wheelFrame.pointer:SetColorTexture(0.35, 0.88, 1.0, 0.65)
+        end
         wheelFrame.pointer:Show()
     elseif wheelFrame.pointer then
         wheelFrame.pointer:Hide()
@@ -1275,7 +1287,11 @@ local function SetWheelSelection(newSlot)
         local resolved = ns.RadialResolveEntry(aimedEntry)
         local displayName = (resolved and resolved.name and resolved.name ~= "") and resolved.name or aimedEntry.name or ""
         wheelFrame.labelText:SetText(displayName)
-        wheelFrame.labelText:SetTextColor(1.0, 0.90, 0.45, 1.0)
+        if armed or newSlot == 0 then
+            wheelFrame.labelText:SetTextColor(1.0, 0.90, 0.45, 1.0)
+        else
+            wheelFrame.labelText:SetTextColor(0.65, 0.88, 1.0, 0.95)
+        end
     else
         if newSlot > 0 then
             wheelFrame.labelText:SetText("Empty (" .. (ns.RADIAL_SLOT_LABELS[newSlot] or "") .. ")")
@@ -1287,10 +1303,16 @@ local function SetWheelSelection(newSlot)
     end
 
     if wheelFrame.hintText then
-        local cfg = ns.db and ns.db.radials
-        local stickName = (cfg and cfg.stick == "LEFT") and "Left Stick" or "Right Stick"
-        wheelFrame.hintText:SetText("Point " .. stickName .. " & Release  |  B: Cancel")
-        wheelFrame.hintText:SetTextColor(0.75, 0.78, 0.85, 0.88)
+        if newSlot > 0 and armed then
+            wheelFrame.hintText:SetText("|cff55ff55Release Stick to Cast|r  |  B: Cancel")
+        elseif newSlot > 0 and not armed then
+            wheelFrame.hintText:SetText("|cff55ccffPush Stick Further to Lock|r  |  B: Cancel")
+        else
+            local cfg = ns.db and ns.db.radials
+            local stickName = (cfg and cfg.stick == "LEFT") and "Left Stick" or "Right Stick"
+            wheelFrame.hintText:SetText("Push " .. stickName .. " to Edge & Release")
+            wheelFrame.hintText:SetTextColor(0.75, 0.78, 0.85, 0.88)
+        end
     end
 end
 
@@ -1396,12 +1418,16 @@ local PICK_BODY_SNIPPET = [=[
 ]=]
 
 local RING_ONSHOW_SNIPPET = [=[
+    self:SetAttribute("ax-U", false)
+    self:SetAttribute("ax-D", false)
+    self:SetAttribute("ax-L", false)
+    self:SetAttribute("ax-R", false)
     local stickPrefix = self:GetAttribute("sca-stick-prefix") or "PADRSTICK"
     for _, mod in ipairs(newtable("", "SHIFT-", "CTRL-", "ALT-", "CTRL-SHIFT-", "ALT-SHIFT-", "CTRL-ALT-", "CTRL-ALT-SHIFT-")) do
-        self:SetBindingClick(true, mod .. stickPrefix .. "UP", "SCARadialAim", stickPrefix .. "UP")
-        self:SetBindingClick(true, mod .. stickPrefix .. "DOWN", "SCARadialAim", stickPrefix .. "DOWN")
-        self:SetBindingClick(true, mod .. stickPrefix .. "LEFT", "SCARadialAim", stickPrefix .. "LEFT")
-        self:SetBindingClick(true, mod .. stickPrefix .. "RIGHT", "SCARadialAim", stickPrefix .. "RIGHT")
+        self:SetBindingClick(true, mod .. stickPrefix .. "UP", "SCARadialAim", "U")
+        self:SetBindingClick(true, mod .. stickPrefix .. "DOWN", "SCARadialAim", "D")
+        self:SetBindingClick(true, mod .. stickPrefix .. "LEFT", "SCARadialAim", "L")
+        self:SetBindingClick(true, mod .. stickPrefix .. "RIGHT", "SCARadialAim", "R")
         self:SetBindingClick(true, mod .. "PAD2", "SCARadialClose", "LeftButton")
         self:SetBindingClick(true, mod .. "ESCAPE", "SCARadialClose", "LeftButton")
         -- Keep Left Stick walking smoothly while stickCapture blocks Right Stick camera rotation
@@ -1417,6 +1443,10 @@ local RING_ONSHOW_SNIPPET = [=[
 local RING_ONHIDE_SNIPPET = [=[
     self:ClearBindings()
     self:SetAttribute("sca-sticky", nil)
+    self:SetAttribute("ax-U", false)
+    self:SetAttribute("ax-D", false)
+    self:SetAttribute("ax-L", false)
+    self:SetAttribute("ax-R", false)
 ]=]
 
 -- Dedicated secure Aim button: useOnKeyDown = false guarantees release-to-cast ALWAYS fires on KeyUp
@@ -1431,32 +1461,71 @@ local AIM_ONCLICK_SNIPPET = [=[
         return false
     end
 
-    local dzSq = ring:GetAttribute("sca-dz-sq") or 0.09
-    -- On press (down=true), low threshold locks selection immediately;
-    -- On release (down=false), higher threshold (0.50 -> len >= 0.71) preserves sticky pick during release
-    -- while still allowing intentional full-deflection rim-gliding between slots!
-    local pick = ring:RunAttribute("sca-pick-body", down and dzSq or 0.50)
-    if pick and pick >= 1 then
-        ring:SetAttribute("sca-sticky", pick)
-    elseif pick == 0 then
-        ring:SetAttribute("sca-sticky", nil)
+    local axisAttr = "ax-" .. button
+    local prevCount = (ring:GetAttribute("ax-U") and 1 or 0)
+        + (ring:GetAttribute("ax-D") and 1 or 0)
+        + (ring:GetAttribute("ax-L") and 1 or 0)
+        + (ring:GetAttribute("ax-R") and 1 or 0)
+
+    if down then
+        ring:SetAttribute(axisAttr, true)
+        -- Read exact 360-degree analog vector on every axis press to lock sca-sticky
+        local pick = ring:RunAttribute("sca-pick-body", 0.06)
+        if pick and pick >= 1 then
+            ring:SetAttribute("sca-sticky", pick)
+        elseif pick == 0 then
+            ring:SetAttribute("sca-sticky", nil)
+        end
+        return false
     end
 
-    if not down and not pick then
-        local sticky = ring:GetAttribute("sca-sticky")
-        if sticky and sticky >= 1 then
-            local rid = ring:GetAttribute("sca-active-id") or 0
-            local p = "r" .. rid
-            local actionType = ring:GetAttribute(p .. "-type-" .. sticky)
-            local mt = ring:GetAttribute(p .. "-macrotext-" .. sticky)
-            local mn = ring:GetAttribute(p .. "-macro-" .. sticky)
-            ring:Hide()
-            if actionType then
-                if mt then self:SetAttribute("macrotext", mt) end
-                if mn then self:SetAttribute("macro", mn) end
-                self:SetAttribute("type", actionType)
-                return
+    -- Axis released (down == false):
+    ring:SetAttribute(axisAttr, false)
+    local anyHeld = ring:GetAttribute("ax-U") or ring:GetAttribute("ax-D")
+        or ring:GetAttribute("ax-L") or ring:GetAttribute("ax-R")
+
+    if anyHeld then
+        -- A second axis is still held: only keep the wheel open if thumb is firmly pressed against
+        -- the outer plastic rim (lenSq >= 0.75 -> len >= 0.87, deliberate rim-gliding between slots).
+        -- Otherwise the user is releasing a diagonal (one axis crossed 0.50 a few ms early):
+        -- keep sca-sticky frozen at the diagonal slot and cast immediately!
+        local rimPick = ring:RunAttribute("sca-pick-body", 0.75)
+        if rimPick ~= nil then
+            if rimPick >= 1 then
+                ring:SetAttribute("sca-sticky", rimPick)
+            else
+                ring:SetAttribute("sca-sticky", nil)
             end
+            return false
+        end
+    end
+
+    -- Finalize slot to cast:
+    --   - For a diagonal release (prevCount >= 2), trust sca-sticky locked while both axes were held.
+    --   - For a single-axis release (prevCount <= 1), check live 360-degree angle first so soft
+    --     diagonals (e.g. 35 deg where only one axis crossed 0.50) still cast the diagonal slot!
+    local chosen = ring:GetAttribute("sca-sticky")
+    if prevCount <= 1 then
+        local liveRelease = ring:RunAttribute("sca-pick-body", 0.09)
+        if liveRelease and liveRelease >= 1 then
+            chosen = liveRelease
+        elseif liveRelease == 0 then
+            chosen = nil
+        end
+    end
+
+    if chosen and chosen >= 1 then
+        local rid = ring:GetAttribute("sca-active-id") or 0
+        local p = "r" .. rid
+        local actionType = ring:GetAttribute(p .. "-type-" .. chosen)
+        local mt = ring:GetAttribute(p .. "-macrotext-" .. chosen)
+        local mn = ring:GetAttribute(p .. "-macro-" .. chosen)
+        ring:Hide()
+        if actionType then
+            if mt then self:SetAttribute("macrotext", mt) end
+            if mn then self:SetAttribute("macro", mn) end
+            self:SetAttribute("type", actionType)
+            return
         end
     end
 
@@ -1618,7 +1687,8 @@ local function EnsureWheelFrame()
     hintText:SetJustifyH("CENTER")
     wheelFrame.hintText = hintText
 
-    -- Live stick watcher & visual highlight updater (runs while wheelFrame is shown, combat-safe!)
+    -- Live stick watcher & honest visual highlight updater (runs while wheelFrame is shown, combat-safe!)
+    local activeWasArmed = false
     aimWatch = CreateFrame("Frame", nil, wheelFrame)
     aimWatch:SetScript("OnUpdate", function()
         local rid = wheelFrame:GetAttribute("sca-active-id")
@@ -1635,11 +1705,11 @@ local function EnsureWheelFrame()
         local dzSq = dz * dz
         local radial = ns.GetRadialByID(activeRadialID)
 
+        -- Keep stickCapture engaged for the entire time the wheel is open so camera NEVER spins!
+        SetStickCaptureEnabled(true)
+
         local sx, sy, slen = PollStickFromMappedState(wantStick)
         local lenSq = (sx and sy) and ((sx * sx) + (sy * sy)) or 0
-
-        -- Lock camera rotation cleanly as soon as aim stick moves past deadzone
-        SetStickCaptureEnabled(lenSq > (capturingStick and AIM_CAPTURE_OFF_SQ or AIM_CAPTURE_ON_SQ))
 
         -- Update live 360-degree cyan direction pip
         if wheelFrame.livePip then
@@ -1656,41 +1726,58 @@ local function EnsureWheelFrame()
         end
 
         local livePick = (sx and sy) and PickSlotFromVector(radial, sx, sy, lenSq, dzSq) or nil
-        if not InCombatLockdown() and livePick ~= nil and lenSq >= 0.25 then
+        local anyAxis = wheelFrame:GetAttribute("ax-U") or wheelFrame:GetAttribute("ax-D")
+            or wheelFrame:GetAttribute("ax-L") or wheelFrame:GetAttribute("ax-R")
+        local sticky = wheelFrame:GetAttribute("sca-sticky")
+
+        -- Out of combat: while at least one stick axis is armed, keep sca-sticky synced with 360-deg angle
+        if not InCombatLockdown() and anyAxis and livePick ~= nil and lenSq >= 0.25 then
             if livePick >= 1 then
                 wheelFrame:SetAttribute("sca-sticky", livePick)
+                sticky = livePick
             elseif livePick == 0 then
                 wheelFrame:SetAttribute("sca-sticky", nil)
+                sticky = nil
             end
         end
 
-        local sticky = wheelFrame:GetAttribute("sca-sticky")
+        -- Honest visual state:
+        --   ARMED (bright gold) = stick axis is engaged AND slot is locked (releasing WILL cast!)
+        --   PREVIEW (soft cyan) = stick is pointing toward slot, push slightly further to arm
         local displaySlot = 0
-        if livePick and livePick >= 1 then
-            displaySlot = livePick
-        elseif livePick == 0 then
-            displaySlot = 0
+        local displayArmed = false
+        if anyAxis and sticky and sticky >= 1 then
+            displaySlot = (livePick and livePick >= 1) and livePick or sticky
+            displayArmed = true
         elseif sticky and sticky >= 1 then
             displaySlot = sticky
+            displayArmed = true
+        elseif livePick and livePick >= 1 then
+            displaySlot = livePick
+            displayArmed = false
         end
 
-        if displaySlot ~= activeSelectedSlot then
-            SetWheelSelection(displaySlot)
+        if displaySlot ~= activeSelectedSlot or displayArmed ~= activeWasArmed then
+            activeWasArmed = displayArmed
+            SetWheelSelection(displaySlot, displayArmed)
         end
     end)
     aimWatch:SetScript("OnHide", function()
+        activeWasArmed = false
         SetStickCaptureEnabled(false)
     end)
 
     wheelFrame:HookScript("OnShow", function(self)
         afterCapture:Hide()
+        activeWasArmed = false
         activeRadialID = self:GetAttribute("sca-active-id")
         local radial = ns.GetRadialByID(activeRadialID)
         if radial then
             PopulateWheelSlots(radial)
         end
-        SetWheelSelection(self:GetAttribute("sca-sticky") or 0)
-        SetStickCaptureEnabled(IsAimStickPushed(AIM_CAPTURE_ON_SQ))
+        SetWheelSelection(self:GetAttribute("sca-sticky") or 0, false)
+        -- Lock camera immediately from frame 0 while wheel is open (PADLSTICK bindings keep Left Stick walking!)
+        SetStickCaptureEnabled(true)
         if ns.radialTrace then
             ns.AppendRadialLog(string.format("OPEN radial=%s combat=%s", tostring(activeRadialID), tostring(InCombatLockdown())))
         end
