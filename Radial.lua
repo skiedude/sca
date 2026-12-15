@@ -1060,62 +1060,28 @@ function ns.CreateOrUpdateRadialMacro(radial, pickupToCursor)
 end
 
 ------------------------------------------------------------------------
--- Live Radial Wheel Visual Frame (Matches Screenshot 1)
+-- Live Radial Wheel Visual Frame & Combat-Safe Secure Controller Engine
 ------------------------------------------------------------------------
 
 local wheelFrame
-local secureControl
+local stickCapture
+local afterCapture
+local aimWatch
+local aimButton
+local closeButton
 local triggerButtons = {}
 local directBindOwner
 local slotBindOwner
 local pendingCombatSync = false
 
 local activeRadialID = nil
-local activeToggleMode = false
 local activeSelectedSlot = 0
-local activeCursorMode = false
-local openCursorX, openCursorY = 0.5, 0.5
-local savedGamePadCursor = nil
-local savedGamePadFreeLook = nil
-local lastStickEventTime = 0
-local neutralSince = 0
-local prevStickLen = 0
-local peakStickLen = 0
-local snapBackLockUntil = 0
-local openTime = 0
+local capturingStick = false
 
--- Safe wrappers for Blizzard's native GamePad cursor & freelook controls
-local function SafeIsGamePadCursorEnabled()
-    if IsGamePadCursorControlEnabled then
-        local ok, v = pcall(IsGamePadCursorControlEnabled)
-        if ok then return v and true or false end
-    end
-    return false
-end
-
-local function SafeIsGamePadFreeLookEnabled()
-    local fn = IsGamePadFreelookEnabled or IsGamePadFreeLookEnabled
-    if fn then
-        local ok, v = pcall(fn)
-        if ok then return v and true or false end
-    end
-    return false
-end
-
-local function SafeSetGamePadCursorControl(enable)
-    if SetGamePadCursorControl then
-        pcall(SetGamePadCursorControl, enable and true or false)
-    end
-end
-
-local function SafeSetGamePadFreeLook(enable)
-    if SetGamePadFreeLook then
-        pcall(SetGamePadFreeLook, enable and true or false)
-    end
-end
-
-local savedCamYaw = nil
-local savedCamPitch = nil
+local AIM_CAPTURE_ON_SQ  = 0.16 * 0.16
+local AIM_CAPTURE_OFF_SQ = 0.10 * 0.10
+local AFTER_RELEASE_SQ   = 0.15 * 0.15
+local AFTER_RELEASE_MAX  = 0.45
 
 local function SafeSetCVarAnytime(name, value)
     if C_CVar and C_CVar.SetCVar then
@@ -1128,74 +1094,60 @@ local function SafeSetCVarAnytime(name, value)
     return false
 end
 
-local function LockCameraStick()
-    local curYaw = SafeGetCVar("GamePadCameraYawSpeed")
-    local curPitch = SafeGetCVar("GamePadCameraPitchSpeed")
-
-    if savedCamYaw == nil and curYaw and tonumber(curYaw) and tonumber(curYaw) ~= 0 then
-        savedCamYaw = curYaw
-        if ns.db and ns.db.radials then
-            ns.db.radials.savedYaw = curYaw
+local function GetStickConfigIndex(name)
+    if C_GamePad and C_GamePad.StickConfigNameToIndex then
+        local ok, idx = pcall(C_GamePad.StickConfigNameToIndex, name)
+        if ok and type(idx) == "number" and idx >= 0 then
+            return idx + 1
         end
     end
-    if savedCamPitch == nil and curPitch and tonumber(curPitch) and tonumber(curPitch) ~= 0 then
-        savedCamPitch = curPitch
-        if ns.db and ns.db.radials then
-            ns.db.radials.savedPitch = curPitch
+    return nil
+end
+
+local function SetStickCaptureEnabled(on)
+    local want = not not on
+    if want == capturingStick then return end
+    capturingStick = want
+    if stickCapture and stickCapture.EnableGamePadStick then
+        pcall(stickCapture.EnableGamePadStick, stickCapture, want)
+    end
+end
+
+local function IsAimStickPushed(threshSq)
+    local cfg = ns.db and ns.db.radials
+    local wantStick = (cfg and cfg.stick) or "RIGHT"
+    local sx, sy, slen = PollStickFromMappedState(wantStick)
+    if not sx or not sy then return false end
+    local lenSq = (sx * sx) + (sy * sy)
+    return lenSq > (threshSq or AFTER_RELEASE_SQ)
+end
+
+-- Unit direction vectors for slots 1..8 (clockwise from Top = 0 deg)
+local SLOT_UNIT_DX = {}
+local SLOT_UNIT_DY = {}
+for i = 1, OUTER_SLOTS do
+    local rad = math.rad(ns.RADIAL_SLOT_ANGLES[i])
+    SLOT_UNIT_DX[i] = math.sin(rad)
+    SLOT_UNIT_DY[i] = math.cos(rad)
+end
+
+-- Mirror the RestrictedEnvironment dot-product pick on the UI side so visual highlight matches 1:1
+local function PickSlotFromVector(radial, x, y, lenSq, neededSq)
+    if not radial or not radial.slots or lenSq < neededSq then
+        return nil
+    end
+    local len = math.sqrt(lenSq)
+    local minDot = len * 0.5 -- within 60 deg of a populated slot
+    local best, bestDot = nil, 0
+    for i = 1, OUTER_SLOTS do
+        if radial.slots[i] then
+            local dot = (x * SLOT_UNIT_DX[i]) + (y * SLOT_UNIT_DY[i])
+            if dot >= minDot and dot > bestDot then
+                best, bestDot = i, dot
+            end
         end
     end
-
-    -- Zero out ONLY Right Stick camera yaw/pitch speed so the camera stays completely still
-    -- while Left Stick character movement continues 100% uninterrupted!
-    SafeSetCVarAnytime("GamePadCameraYawSpeed", "0")
-    SafeSetCVarAnytime("GamePadCameraPitchSpeed", "0")
-end
-
-local function RestoreCameraStick()
-    local restoreYaw = savedCamYaw or (ns.db and ns.db.radials and ns.db.radials.savedYaw)
-    local restorePitch = savedCamPitch or (ns.db and ns.db.radials and ns.db.radials.savedPitch)
-    if restoreYaw and tonumber(restoreYaw) and tonumber(restoreYaw) ~= 0 then
-        SafeSetCVarAnytime("GamePadCameraYawSpeed", restoreYaw)
-    end
-    if restorePitch and tonumber(restorePitch) and tonumber(restorePitch) ~= 0 then
-        SafeSetCVarAnytime("GamePadCameraPitchSpeed", restorePitch)
-    end
-    savedCamYaw = nil
-    savedCamPitch = nil
-end
-
-local function AcquireGamePadControls(useCursorMode)
-    -- Lock Right Stick camera rotation without touching FreeLook (so Left Stick keeps running!)
-    LockCameraStick()
-    if useCursorMode then
-        if savedGamePadCursor == nil then
-            savedGamePadCursor = SafeIsGamePadCursorEnabled()
-        end
-        SafeSetGamePadCursorControl(true)
-    end
-end
-
-local function RestoreGamePadControls()
-    RestoreCameraStick()
-    if savedGamePadCursor ~= nil then
-        SafeSetGamePadCursorControl(savedGamePadCursor)
-        savedGamePadCursor = nil
-    end
-end
-
-local function ComputeCursorSector(curX, curY, baseX, baseY, minPx)
-    if not curX or not curY or not baseX or not baseY then return 0 end
-    local w = (UIParent and UIParent:GetWidth()) or 1920
-    local h = (UIParent and UIParent:GetHeight()) or 1080
-    local dx = (curX - baseX) * w
-    local dy = (curY - baseY) * h
-    local dist = math.sqrt(dx * dx + dy * dy)
-    if dist < (minPx or 24) then
-        return 0
-    end
-    local deg = math.deg(math.atan2(dx, dy))
-    if deg < 0 then deg = deg + 360 end
-    return (math.floor((deg + 22.5) / 45) % 8) + 1
+    return best or 0
 end
 
 local function CreateWheelSlotWidget(parent, slotIndex, size)
@@ -1212,7 +1164,7 @@ local function CreateWheelSlotWidget(parent, slotIndex, size)
     local border = CreateCircleDisc(slot, size + 4, 0.42, 0.38, 0.30, 0.95, "BACKGROUND", 0)
     slot.border = border
 
-    -- Dark inner socket (visible when slot is empty, matching top-left empty socket in Screenshot 1)
+    -- Dark inner socket (visible when slot is empty)
     local socket = CreateCircleDisc(slot, size, 0.11, 0.11, 0.13, 0.88, "BORDER", 0)
     slot.socket = socket
 
@@ -1248,29 +1200,15 @@ local function CreateWheelSlotWidget(parent, slotIndex, size)
     return slot
 end
 
-local function SetWheelSelection(newSlot, fromSecure)
+local function SetWheelSelection(newSlot)
     if not wheelFrame then return end
+    newSlot = tonumber(newSlot) or 0
     if newSlot < 0 or newSlot > OUTER_SLOTS then
         newSlot = 0
     end
 
     activeSelectedSlot = newSlot
     local radial = ns.GetRadialByID(activeRadialID)
-
-    -- Update out-of-combat secure button attributes so release ALWAYS casts the exact 360° analog slot!
-    -- Keep ooc-last-slot sticky during quick stick snap-back (cleared only if held neutral >= 0.35s).
-    if not fromSecure and activeRadialID and not InCombatLockdown() then
-        local btn = triggerButtons[activeRadialID]
-        if btn then
-            btn:SetAttribute("ooc-slot", newSlot)
-            if newSlot > 0 then
-                btn:SetAttribute("ooc-last-slot", newSlot)
-                neutralSince = 0
-            elseif neutralSince == 0 then
-                neutralSince = GetTime()
-            end
-        end
-    end
 
     -- Update outer slot visuals
     for i = 1, OUTER_SLOTS do
@@ -1313,7 +1251,7 @@ local function SetWheelSelection(newSlot, fromSecure)
         centerWidget.glow:SetColorTexture(1.0, 0.82, 0.15, 0.0)
     end
 
-    -- Preview aimed spell in center circle (matches Screenshot 1 where center echoes active spell)
+    -- Preview aimed spell in center circle
     if aimedEntry then
         local resolved = ns.RadialResolveEntry(aimedEntry)
         centerWidget.icon:SetTexture(resolved and resolved.icon or DEFAULT_ICON)
@@ -1323,13 +1261,10 @@ local function SetWheelSelection(newSlot, fromSecure)
         centerWidget.icon:Hide()
     end
 
-    -- Directional golden pointer dot/pip between center and selected outer slot
+    -- Directional golden pointer dot between center and selected outer slot
     if newSlot > 0 and wheelFrame.pointer then
-        local rad = math.rad(ns.RADIAL_SLOT_ANGLES[newSlot])
-        local px = math.sin(rad) * 40
-        local py = math.cos(rad) * 40
         wheelFrame.pointer:ClearAllPoints()
-        wheelFrame.pointer:SetPoint("CENTER", wheelFrame, "CENTER", px, py)
+        wheelFrame.pointer:SetPoint("CENTER", wheelFrame, "CENTER", SLOT_UNIT_DX[newSlot] * 40, SLOT_UNIT_DY[newSlot] * 40)
         wheelFrame.pointer:Show()
     elseif wheelFrame.pointer then
         wheelFrame.pointer:Hide()
@@ -1351,9 +1286,10 @@ local function SetWheelSelection(newSlot, fromSecure)
         end
     end
 
-    -- Hint line
     if wheelFrame.hintText then
-        wheelFrame.hintText:SetText("Point Right Stick & Release")
+        local cfg = ns.db and ns.db.radials
+        local stickName = (cfg and cfg.stick == "LEFT") and "Left Stick" or "Right Stick"
+        wheelFrame.hintText:SetText("Point " .. stickName .. " & Release  |  B: Cancel")
         wheelFrame.hintText:SetTextColor(0.75, 0.78, 0.85, 0.88)
     end
 end
@@ -1380,7 +1316,8 @@ local function PopulateWheelSlots(radial)
                 sw.icon:SetDesaturated(false)
             end
 
-            if info and info.start and info.start > 0 and info.duration and info.duration > 0 then
+            if info and info.start and info.duration and not IsSecret(info.start) and not IsSecret(info.duration)
+                and info.start > 0 and info.duration > 1.5 then
                 sw.cooldown:SetCooldown(info.start, info.duration)
             else
                 sw.cooldown:Clear()
@@ -1400,52 +1337,261 @@ local function PopulateWheelSlots(radial)
     end
 end
 
+local function ApplyWheelLayout()
+    if not wheelFrame or InCombatLockdown() then return end
+    local cfg = ns.db and ns.db.radials or {}
+    local scale = tonumber(cfg.scale) or 1.0
+    if scale < 0.6 then scale = 0.6 elseif scale > 1.6 then scale = 1.6 end
+    wheelFrame:SetScale(scale)
+    wheelFrame:ClearAllPoints()
+    wheelFrame:SetPoint("CENTER", UIParent, "CENTER", (cfg.centerX or 0) / scale, (cfg.centerY or 0) / scale)
+end
+
+-- Secure snippet: read live 360-degree analog stick directly inside RestrictedEnvironment (works in combat!).
+-- Returns:
+--   1..8 -> nearest populated slot within 60 degrees
+--   0    -> stick pushed past `neededSq` into empty space
+--   nil  -> stick below `neededSq` (neutral / releasing)
+local PICK_BODY_SNIPPET = [=[
+    local neededSq = ...
+    local state = GetGamePadState()
+    local sticks = state and state.sticks
+    if not sticks then
+        return nil
+    end
+
+    local x, y, lenSq = 0, 0, 0
+    for _, attr in ipairs(newtable("sca-stick", "sca-stick-alt")) do
+        local idx = self:GetAttribute(attr)
+        local st = idx and sticks[idx]
+        if st and st.x and st.y then
+            local sq = (st.x * st.x) + (st.y * st.y)
+            if sq > lenSq then
+                x, y, lenSq = st.x, st.y, sq
+            end
+        end
+    end
+
+    if lenSq < neededSq then
+        return nil
+    end
+
+    local rid = self:GetAttribute("sca-active-id") or 0
+    local rPrefix = "r" .. rid
+    local minDotSq = lenSq * 0.25 -- within 60 deg of a populated slot (dot > 0 and dot >= 0.5 * len)
+    local best, bestDot = nil, 0
+
+    for i = 1, 8 do
+        if self:GetAttribute(rPrefix .. "-has-" .. i) then
+            local dx = self:GetAttribute("dir-dx-" .. i) or 0
+            local dy = self:GetAttribute("dir-dy-" .. i) or 0
+            local dot = (x * dx) + (y * dy)
+            if dot > 0 and (dot * dot) >= minDotSq and dot > bestDot then
+                best, bestDot = i, dot
+            end
+        end
+    end
+
+    return best or 0
+]=]
+
+local RING_ONSHOW_SNIPPET = [=[
+    local stickPrefix = self:GetAttribute("sca-stick-prefix") or "PADRSTICK"
+    for _, mod in ipairs(newtable("", "SHIFT-", "CTRL-", "ALT-", "CTRL-SHIFT-", "ALT-SHIFT-", "CTRL-ALT-", "CTRL-ALT-SHIFT-")) do
+        self:SetBindingClick(true, mod .. stickPrefix .. "UP", "SCARadialAim", stickPrefix .. "UP")
+        self:SetBindingClick(true, mod .. stickPrefix .. "DOWN", "SCARadialAim", stickPrefix .. "DOWN")
+        self:SetBindingClick(true, mod .. stickPrefix .. "LEFT", "SCARadialAim", stickPrefix .. "LEFT")
+        self:SetBindingClick(true, mod .. stickPrefix .. "RIGHT", "SCARadialAim", stickPrefix .. "RIGHT")
+        self:SetBindingClick(true, mod .. "PAD2", "SCARadialClose", "LeftButton")
+        self:SetBindingClick(true, mod .. "ESCAPE", "SCARadialClose", "LeftButton")
+        -- Keep Left Stick walking smoothly while stickCapture blocks Right Stick camera rotation
+        if stickPrefix == "PADRSTICK" then
+            self:SetBinding(true, mod .. "PADLSTICKUP", "MOVEFORWARD")
+            self:SetBinding(true, mod .. "PADLSTICKDOWN", "MOVEBACKWARD")
+            self:SetBinding(true, mod .. "PADLSTICKLEFT", "STRAFELEFT")
+            self:SetBinding(true, mod .. "PADLSTICKRIGHT", "STRAFERIGHT")
+        end
+    end
+]=]
+
+local RING_ONHIDE_SNIPPET = [=[
+    self:ClearBindings()
+    self:SetAttribute("sca-sticky", nil)
+]=]
+
+-- Dedicated secure Aim button: useOnKeyDown = false guarantees release-to-cast ALWAYS fires on KeyUp
+-- regardless of ActionButtonUseKeyDown, both in combat and out of combat!
+local AIM_ONCLICK_SNIPPET = [=[
+    self:SetAttribute("type", nil)
+    self:SetAttribute("macrotext", nil)
+    self:SetAttribute("macro", nil)
+
+    local ring = self:GetFrameRef("ring")
+    if not ring or not ring:IsShown() then
+        return false
+    end
+
+    local dzSq = ring:GetAttribute("sca-dz-sq") or 0.09
+    -- On press (down=true), low threshold locks selection immediately;
+    -- On release (down=false), higher threshold (0.50 -> len >= 0.71) preserves sticky pick during release
+    -- while still allowing intentional full-deflection rim-gliding between slots!
+    local pick = ring:RunAttribute("sca-pick-body", down and dzSq or 0.50)
+    if pick and pick >= 1 then
+        ring:SetAttribute("sca-sticky", pick)
+    elseif pick == 0 then
+        ring:SetAttribute("sca-sticky", nil)
+    end
+
+    if not down and not pick then
+        local sticky = ring:GetAttribute("sca-sticky")
+        if sticky and sticky >= 1 then
+            local rid = ring:GetAttribute("sca-active-id") or 0
+            local p = "r" .. rid
+            local actionType = ring:GetAttribute(p .. "-type-" .. sticky)
+            local mt = ring:GetAttribute(p .. "-macrotext-" .. sticky)
+            local mn = ring:GetAttribute(p .. "-macro-" .. sticky)
+            ring:Hide()
+            if actionType then
+                if mt then self:SetAttribute("macrotext", mt) end
+                if mn then self:SetAttribute("macro", mn) end
+                self:SetAttribute("type", actionType)
+                return
+            end
+        end
+    end
+
+    return false
+]=]
+
+-- Trigger button for each custom radial (/click SCARadialTrigger<id> macro 1, or hold-release on keyboard bars)
+local TRIGGER_ONCLICK_SNIPPET = [=[
+    self:SetAttribute("type", nil)
+    self:SetAttribute("macrotext", nil)
+    self:SetAttribute("macro", nil)
+
+    local ring = self:GetFrameRef("ring")
+    if not ring then return false end
+    local rid = self:GetAttribute("radial-id") or 0
+
+    if button == "macro" then
+        if ring:IsShown() and ring:GetAttribute("sca-active-id") == rid then
+            ring:Hide()
+            return false
+        end
+        ring:SetAttribute("sca-active-id", rid)
+        ring:SetAttribute("sca-sticky", nil)
+        ring:Show()
+        return false
+    end
+
+    -- Hold -> Aim -> Release (keyboard / direct bar override)
+    if down then
+        ring:SetAttribute("sca-active-id", rid)
+        ring:SetAttribute("sca-sticky", nil)
+        ring:Show()
+        return false
+    else
+        if not ring:IsShown() or ring:GetAttribute("sca-active-id") ~= rid then
+            return false
+        end
+        local dzSq = ring:GetAttribute("sca-dz-sq") or 0.09
+        local pick = ring:RunAttribute("sca-pick-body", dzSq)
+        local chosen = (pick and pick >= 1 and pick) or ring:GetAttribute("sca-sticky") or 0
+        ring:Hide()
+        local p = "r" .. rid
+        if ring:GetAttribute(p .. "-has-" .. chosen) then
+            local actionType = ring:GetAttribute(p .. "-type-" .. chosen)
+            local mt = ring:GetAttribute(p .. "-macrotext-" .. chosen)
+            local mn = ring:GetAttribute(p .. "-macro-" .. chosen)
+            if actionType then
+                if mt then self:SetAttribute("macrotext", mt) end
+                if mn then self:SetAttribute("macro", mn) end
+                self:SetAttribute("type", actionType)
+                return
+            end
+        end
+        return false
+    end
+]=]
+
 local function EnsureWheelFrame()
     if wheelFrame then return wheelFrame end
 
-    wheelFrame = CreateFrame("Frame", "SCARadialWheel", UIParent)
+    -- Secure wheel frame so Show(), Hide(), and temporary gamepad bindings execute 100% in combat!
+    wheelFrame = CreateFrame("Frame", "SCARadialWheel", UIParent, "SecureHandlerBaseTemplate")
     wheelFrame:SetSize(WHEEL_DIAMETER, WHEEL_DIAMETER)
     wheelFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
     wheelFrame:SetFrameStrata("FULLSCREEN_DIALOG")
     wheelFrame:SetFrameLevel(100)
     wheelFrame:Hide()
 
-    -- Concentric layered circles matching WoW Forever's double-gold-ring dark radial wheel!
-    CreateCircleDisc(wheelFrame, WHEEL_DIAMETER,      0.66, 0.56, 0.28, 0.96, "BACKGROUND", -5) -- Outer gold ring
-    CreateCircleDisc(wheelFrame, WHEEL_DIAMETER - 3,  0.07, 0.07, 0.08, 0.98, "BACKGROUND", -4) -- Thin dark gap
-    CreateCircleDisc(wheelFrame, WHEEL_DIAMETER - 6,  0.76, 0.65, 0.34, 0.96, "BACKGROUND", -3) -- Inner crisp gold ring
-    CreateCircleDisc(wheelFrame, WHEEL_DIAMETER - 9,  0.07, 0.07, 0.09, 0.91, "BACKGROUND", -2) -- Dark translucent interior
+    for i = 1, OUTER_SLOTS do
+        wheelFrame:SetAttribute("dir-dx-" .. i, SLOT_UNIT_DX[i])
+        wheelFrame:SetAttribute("dir-dy-" .. i, SLOT_UNIT_DY[i])
+    end
+    wheelFrame:SetAttribute("sca-pick-body", PICK_BODY_SNIPPET)
+    wheelFrame:SetAttribute("sca-stick", GetStickConfigIndex("Right") or 2)
+    wheelFrame:SetAttribute("sca-stick-alt", GetStickConfigIndex("Camera") or 6)
+    wheelFrame:SetAttribute("sca-stick-prefix", "PADRSTICK")
+    wheelFrame:SetAttribute("sca-dz-sq", 0.09)
 
-    -- Subtle golden directional indicator dot between center and aimed outer slot
+    SecureHandlerWrapScript(wheelFrame, "OnShow", wheelFrame, RING_ONSHOW_SNIPPET)
+    SecureHandlerWrapScript(wheelFrame, "OnHide", wheelFrame, RING_ONHIDE_SNIPPET)
+
+    -- Child stick capture frame: swallows Right Stick camera rotation cleanly (including in combat!)
+    -- Activated only once the aim stick moves past deadzone so an already-walking Left Stick is uninterrupted.
+    stickCapture = CreateFrame("Frame", nil, wheelFrame)
+    stickCapture:SetAllPoints(wheelFrame)
+    if stickCapture.EnableGamePadStick then
+        stickCapture:SetScript("OnGamePadStick", function() end)
+        stickCapture:EnableGamePadStick(false)
+    end
+
+    -- Brief post-close stick capture so the camera never jerks while the Right Stick finishes springing back
+    afterCapture = CreateFrame("Frame", nil, UIParent)
+    afterCapture:SetAllPoints(UIParent)
+    afterCapture:SetFrameStrata("DIALOG")
+    afterCapture:Hide()
+    if afterCapture.EnableGamePadStick then
+        afterCapture:SetScript("OnGamePadStick", function() end)
+        afterCapture:EnableGamePadStick(true)
+    end
+    afterCapture:SetScript("OnUpdate", function(self, elapsed)
+        self.held = (self.held or 0) + (elapsed or 0)
+        if self.held >= AFTER_RELEASE_MAX or not IsAimStickPushed(AFTER_RELEASE_SQ) then
+            self:Hide()
+        end
+    end)
+
+    -- Concentric layered circles matching WoW Forever's double-gold-ring dark radial wheel
+    CreateCircleDisc(wheelFrame, WHEEL_DIAMETER,      0.66, 0.56, 0.28, 0.96, "BACKGROUND", -5)
+    CreateCircleDisc(wheelFrame, WHEEL_DIAMETER - 3,  0.07, 0.07, 0.08, 0.98, "BACKGROUND", -4)
+    CreateCircleDisc(wheelFrame, WHEEL_DIAMETER - 6,  0.76, 0.65, 0.34, 0.96, "BACKGROUND", -3)
+    CreateCircleDisc(wheelFrame, WHEEL_DIAMETER - 9,  0.07, 0.07, 0.09, 0.91, "BACKGROUND", -2)
+
     local pointer = CreateCircleDisc(wheelFrame, 10, 1.0, 0.86, 0.25, 0.95, "ARTWORK", 4)
     pointer:Hide()
     wheelFrame.pointer = pointer
 
-    -- Live continuous 360-degree Right Stick angle pip so you always see exact stick direction!
     local livePip = CreateCircleDisc(wheelFrame, 7, 0.25, 0.95, 1.0, 0.95, "ARTWORK", 5)
     livePip:Hide()
     wheelFrame.livePip = livePip
 
     wheelFrame.slots = {}
 
-    -- Center slot (0)
     local centerSlot = CreateWheelSlotWidget(wheelFrame, 0, CENTER_SLOT_SIZE)
     centerSlot:SetPoint("CENTER", wheelFrame, "CENTER", 0, 0)
     wheelFrame.slots[0] = centerSlot
 
-    -- 8 Outer slots (1..8 clockwise from 12 o'clock)
     for i = 1, OUTER_SLOTS do
         local sw = CreateWheelSlotWidget(wheelFrame, i, OUTER_SLOT_SIZE)
-        local rad = math.rad(ns.RADIAL_SLOT_ANGLES[i])
-        local x = math.sin(rad) * SLOT_RING_RADIUS
-        local y = math.cos(rad) * SLOT_RING_RADIUS
-        sw:SetPoint("CENTER", wheelFrame, "CENTER", x, y)
+        sw:SetPoint("CENTER", wheelFrame, "CENTER", SLOT_UNIT_DX[i] * SLOT_RING_RADIUS, SLOT_UNIT_DY[i] * SLOT_RING_RADIUS)
         wheelFrame.slots[i] = sw
     end
 
     -- Spell name pill below the wheel
     local labelBg = CreateFrame("Frame", nil, wheelFrame)
-    labelBg:SetSize(210, 38)
+    labelBg:SetSize(220, 38)
     labelBg:SetPoint("TOP", wheelFrame, "BOTTOM", 0, -8)
 
     local bgTex = labelBg:CreateTexture(nil, "BACKGROUND")
@@ -1461,667 +1607,199 @@ local function EnsureWheelFrame()
     local labelText = labelBg:CreateFontString(nil, "OVERLAY")
     labelText:SetFont(FONT_FACE, 13, "OUTLINE")
     labelText:SetPoint("TOP", labelBg, "TOP", 0, -4)
-    labelText:SetWidth(200)
+    labelText:SetWidth(210)
     labelText:SetJustifyH("CENTER")
     wheelFrame.labelText = labelText
 
     local hintText = labelBg:CreateFontString(nil, "OVERLAY")
     hintText:SetFont(FONT_FACE, 10, "OUTLINE")
     hintText:SetPoint("BOTTOM", labelBg, "BOTTOM", 0, 4)
-    hintText:SetWidth(200)
+    hintText:SetWidth(210)
     hintText:SetJustifyH("CENTER")
     wheelFrame.hintText = hintText
 
-    -- Unified 360-degree analog stick processor with anti-snapback & freeze-on-release!
-    -- Prevents thumbstick curve-off (sliding from a diagonal into an adjacent slot while letting go)
-    -- AND prevents spring overshoot bounce-back to the opposite side.
-    local function ProcessAnalogStick(x, y, mag, dz)
-        local now = GetTime()
-        local deadzone = dz or 0.30
-        local releaseThresh = deadzone * 0.65
-
-        -- 1. If we are inside the post-return snap-back lockout window, ignore small opposite-side bounce!
-        if now < snapBackLockUntil then
-            if mag < math.max(0.65, deadzone + 0.25) then
-                prevStickLen = mag
-                return
-            end
-            -- User deliberately pushed stick strongly in a new direction; end lockout early
-            snapBackLockUntil = 0
+    -- Live stick watcher & visual highlight updater (runs while wheelFrame is shown, combat-safe!)
+    aimWatch = CreateFrame("Frame", nil, wheelFrame)
+    aimWatch:SetScript("OnUpdate", function()
+        local rid = wheelFrame:GetAttribute("sca-active-id")
+        if not rid then return end
+        if activeRadialID ~= rid then
+            activeRadialID = rid
+            local r = ns.GetRadialByID(rid)
+            if r then PopulateWheelSlots(r) end
         end
 
-        -- 2. Stick returned to center
-        if mag < releaseThresh then
-            if peakStickLen >= deadzone then
-                -- Trigger brief 140ms snap-back lockout to swallow thumbstick spring bounce
-                snapBackLockUntil = now + 0.14
-            end
-            peakStickLen = 0
-            prevStickLen = mag
-            if activeRadialID and not InCombatLockdown() and triggerButtons[activeRadialID] then
-                triggerButtons[activeRadialID]:SetAttribute("ooc-releasing", true)
-            end
-            if activeSelectedSlot ~= 0 then
-                SetWheelSelection(0, false)
-            end
-            return
-        end
-
-        -- 3. Stick is actively collapsing back toward center (user letting go of stick):
-        --    FREEZE the current aimed sector so diagonal curve-off never jumps into a neighbor slot!
-        local isCollapsing = (peakStickLen >= 0.45) and (mag < peakStickLen - 0.14) and (mag <= prevStickLen - 0.03)
-        if isCollapsing and activeSelectedSlot ~= 0 then
-            prevStickLen = mag
-            if activeRadialID and not InCombatLockdown() and triggerButtons[activeRadialID] then
-                triggerButtons[activeRadialID]:SetAttribute("ooc-releasing", true)
-            end
-            return
-        end
-
-        if activeRadialID and not InCombatLockdown() and triggerButtons[activeRadialID] then
-            triggerButtons[activeRadialID]:SetAttribute("ooc-releasing", false)
-        end
-
-        -- 4. Update peak magnitude when pushing outward / gliding steadily along the rim
-        if mag > peakStickLen then
-            peakStickLen = mag
-        elseif mag >= deadzone and math.abs(mag - prevStickLen) < 0.03 then
-            -- Steady hold at a moderate radius: slowly relax peak so deliberate rim-gliding stays responsive
-            peakStickLen = math.max(mag, peakStickLen - 0.04)
-        end
-        prevStickLen = mag
-
-        local sector = StickVectorToSector(x or 0, y or 0, mag, deadzone, activeSelectedSlot)
-        if sector ~= activeSelectedSlot then
-            SetWheelSelection(sector, false)
-        end
-    end
-
-    -- Capture analog stick directly via OnGamePadStick while open (in direct Stick mode)
-    wheelFrame:SetScript("OnGamePadStick", function(self, stick, x, y, len)
-        if not activeRadialID or activeCursorMode then return end
         local cfg = ns.db and ns.db.radials
         local wantStick = (cfg and cfg.stick) or "RIGHT"
-        if not DoesStickNameMatch(stick, wantStick) then
-            return
-        end
-        lastStickEventTime = GetTime()
-        local mag = type(len) == "number" and len or math.sqrt((x or 0)^2 + (y or 0)^2)
-        ProcessAnalogStick(x or 0, y or 0, mag, cfg and cfg.deadzone or 0.30)
-    end)
+        local dz = (cfg and cfg.deadzone) or 0.30
+        local dzSq = dz * dz
+        local radial = ns.GetRadialByID(activeRadialID)
 
-    -- Live polling: cursor delta tracking (in Cursor / Combat-Auto mode) OR direct stick polling
-    wheelFrame:SetScript("OnUpdate", function(self, elapsed)
-        if not activeRadialID then
-            self:Hide()
-            return
-        end
-        local cfg = ns.db and ns.db.radials
-        local wantStick = (cfg and cfg.stick) or "RIGHT"
-        local now = GetTime()
-
-        if activeCursorMode then
-            -- Match the RestrictedEnvironment's control:GetMousePosition() math 1:1
-            local mx, my = GetCursorPosition()
-            local scale = (UIParent and UIParent:GetEffectiveScale()) or 1
-            local w = (UIParent and UIParent:GetWidth()) or 1920
-            local h = (UIParent and UIParent:GetHeight()) or 1080
-            if mx and my and w > 0 and h > 0 then
-                local nx = (mx / scale) / w
-                local ny = (my / scale) / h
-                local sector = ComputeCursorSector(nx, ny, openCursorX, openCursorY, 24)
-                if sector ~= activeSelectedSlot then
-                    SetWheelSelection(sector, true)
-                end
-            end
-            return
-        end
-
-        -- If stick has been intentionally held at dead center >= 0.35s, clear sticky ooc-last-slot (cancel)
-        if activeSelectedSlot == 0 and neutralSince > 0 and (now - neutralSince) >= 0.35 then
-            neutralSince = 0
-            if not InCombatLockdown() then
-                local btn = triggerButtons[activeRadialID]
-                if btn then
-                    btn:SetAttribute("ooc-last-slot", 0)
-                end
-            end
-        end
-
-        -- Poll mapped gamepad stick state passively every frame (read-only, so it NEVER
-        -- swallows WoW's PADRSTICKUP/DOWN/LEFT/RIGHT release bindings!)
         local sx, sy, slen = PollStickFromMappedState(wantStick)
-        if sx and sy and slen then
-            local dz = (cfg and cfg.deadzone) or 0.30
-            if slen >= (dz * 0.5) then
-                lastStickEventTime = now
+        local lenSq = (sx and sy) and ((sx * sx) + (sy * sy)) or 0
+
+        -- Lock camera rotation cleanly as soon as aim stick moves past deadzone
+        SetStickCaptureEnabled(lenSq > (capturingStick and AIM_CAPTURE_OFF_SQ or AIM_CAPTURE_ON_SQ))
+
+        -- Update live 360-degree cyan direction pip
+        if wheelFrame.livePip then
+            if sx and sy and slen and slen >= 0.16 then
+                local deg = math.deg(math.atan2(sx, sy))
+                local rad = math.rad(deg)
+                local dist = math.min(44, 16 + slen * 28)
+                wheelFrame.livePip:ClearAllPoints()
+                wheelFrame.livePip:SetPoint("CENTER", wheelFrame, "CENTER", math.sin(rad) * dist, math.cos(rad) * dist)
+                wheelFrame.livePip:Show()
+            else
+                wheelFrame.livePip:Hide()
             end
-            if self.livePip then
-                if slen >= 0.18 then
-                    local deg = math.deg(math.atan2(sx, sy))
-                    local rad = math.rad(deg)
-                    local r = math.min(44, 16 + slen * 28)
-                    self.livePip:ClearAllPoints()
-                    self.livePip:SetPoint("CENTER", self, "CENTER", math.sin(rad) * r, math.cos(rad) * r)
-                    self.livePip:Show()
-                else
-                    self.livePip:Hide()
-                end
-            end
-            ProcessAnalogStick(sx, sy, slen, dz)
-        elseif self.livePip then
-            self.livePip:Hide()
         end
 
-        -- Also allow mouse aiming when testing without a controller (only if stick is idle and cursor actively moves)
-        if (now - lastStickEventTime) > 0.5 and self:IsMouseOver(60, 60, 60, 60) then
-            local cx, cy = GetCursorPosition()
-            local scale = self:GetEffectiveScale() or 1
-            cx, cy = cx / scale, cy / scale
-            if self.lastMouseX and self.lastMouseY then
-                local moved = math.abs(cx - self.lastMouseX) + math.abs(cy - self.lastMouseY)
-                if moved > 6 then
-                    local wx, wy = self:GetCenter()
-                    if wx and wy then
-                        local dx = cx - wx
-                        local dy = cy - wy
-                        local dist = math.sqrt(dx * dx + dy * dy)
-                        if dist > 26 then
-                            local sector = StickVectorToSector(dx, dy, 1.0, 0.1, activeSelectedSlot)
-                            if sector ~= activeSelectedSlot then
-                                SetWheelSelection(sector, false)
-                            end
-                        elseif dist < 20 and activeSelectedSlot ~= 0 then
-                            SetWheelSelection(0, false)
-                        end
-                    end
-                    self.lastMouseX, self.lastMouseY = cx, cy
-                end
-            else
-                self.lastMouseX, self.lastMouseY = cx, cy
+        local livePick = (sx and sy) and PickSlotFromVector(radial, sx, sy, lenSq, dzSq) or nil
+        if not InCombatLockdown() and livePick ~= nil and lenSq >= 0.25 then
+            if livePick >= 1 then
+                wheelFrame:SetAttribute("sca-sticky", livePick)
+            elseif livePick == 0 then
+                wheelFrame:SetAttribute("sca-sticky", nil)
             end
+        end
+
+        local sticky = wheelFrame:GetAttribute("sca-sticky")
+        local displaySlot = 0
+        if livePick and livePick >= 1 then
+            displaySlot = livePick
+        elseif livePick == 0 then
+            displaySlot = 0
+        elseif sticky and sticky >= 1 then
+            displaySlot = sticky
+        end
+
+        if displaySlot ~= activeSelectedSlot then
+            SetWheelSelection(displaySlot)
+        end
+    end)
+    aimWatch:SetScript("OnHide", function()
+        SetStickCaptureEnabled(false)
+    end)
+
+    wheelFrame:HookScript("OnShow", function(self)
+        afterCapture:Hide()
+        activeRadialID = self:GetAttribute("sca-active-id")
+        local radial = ns.GetRadialByID(activeRadialID)
+        if radial then
+            PopulateWheelSlots(radial)
+        end
+        SetWheelSelection(self:GetAttribute("sca-sticky") or 0)
+        SetStickCaptureEnabled(IsAimStickPushed(AIM_CAPTURE_ON_SQ))
+        if ns.radialTrace then
+            ns.AppendRadialLog(string.format("OPEN radial=%s combat=%s", tostring(activeRadialID), tostring(InCombatLockdown())))
         end
     end)
 
-    wheelFrame:SetScript("OnHide", function(self)
-        if self.EnableGamePadStick then
-            pcall(self.EnableGamePadStick, self, false)
+    wheelFrame:HookScript("OnHide", function()
+        SetStickCaptureEnabled(false)
+        if IsAimStickPushed(AFTER_RELEASE_SQ) then
+            afterCapture.held = 0
+            afterCapture:Show()
         end
-        RestoreGamePadControls()
-        self.lastMouseX = nil
-        self.lastMouseY = nil
+        if wheelFrame.livePip then wheelFrame.livePip:Hide() end
+        if ns.radialTrace then
+            ns.AppendRadialLog(string.format("CLOSE radial=%s slot=%s", tostring(activeRadialID), tostring(activeSelectedSlot)))
+        end
+        activeRadialID = nil
+        activeSelectedSlot = 0
+    end)
+
+    wheelFrame:HookScript("OnAttributeChanged", function(self, name, value)
+        if name == "sca-active-id" and self:IsShown() and type(value) == "number" then
+            activeRadialID = value
+            local radial = ns.GetRadialByID(value)
+            if radial then
+                PopulateWheelSlots(radial)
+                SetWheelSelection(self:GetAttribute("sca-sticky") or 0)
+            end
+        end
     end)
 
     return wheelFrame
 end
 
-------------------------------------------------------------------------
--- Secure Handler Control Frame & Trigger Buttons (Hold -> Aim -> Release)
-------------------------------------------------------------------------
-
--- Restricted-environment OnClick wrapper snippet for every SCARadialTrigger<N> button!
--- Supports:
---   1. Hold-Release mode (button == "LeftButton"):
---      - down == true  -> opens wheel, sets temporary stick-axis bindings, suppresses action (returns false)
---      - down == false -> clears bindings, closes wheel, returns chosen slot ("slot1".."slot8" or "center") to cast!
---   2. Macro-Toggle mode (button == "macro"):
---      - First press  -> opens wheel, binds A/R3 to confirm, B/ESC to cancel, stick axes to aim, returns false
---      - Second press -> closes wheel and casts chosen slot!
---   3. Confirm/Cancel/Aim virtual clicks while open (100% combat-safe!):
---      - "aimU"/"aimD"/"aimL"/"aimR" -> updates 8-way stick direction inside RestrictedEnvironment!
---      - "confirm" -> closes wheel and casts chosen slot!
---      - "cancel"  -> closes wheel and cancels!
-local TRIGGER_PRECLICK_SNIPPET = [=[
-    local radialID = self:GetAttribute("radial-id") or 0
-    local isOpen = self:GetAttribute("is-open") == true
-
-    -- Helper logic inlined (RestrictedEnvironment has no closures across calls)
-    if button == "aimU" or button == "aimD" or button == "aimL" or button == "aimR" then
-        if not isOpen then return false end
-        local sx = self:GetAttribute("stick-x") or 0
-        local sy = self:GetAttribute("stick-y") or 0
-
-        if button == "aimU" then
-            sy = down and 1 or (sy == 1 and 0 or sy)
-        elseif button == "aimD" then
-            sy = down and -1 or (sy == -1 and 0 or sy)
-        elseif button == "aimR" then
-            sx = down and 1 or (sx == 1 and 0 or sx)
-        elseif button == "aimL" then
-            sx = down and -1 or (sx == -1 and 0 or sx)
-        end
-
-        self:SetAttribute("stick-x", sx)
-        self:SetAttribute("stick-y", sy)
-
-        local slot = 0
-        if sx == 0 and sy == 1 then slot = 1
-        elseif sx == 1 and sy == 1 then slot = 2
-        elseif sx == 1 and sy == 0 then slot = 3
-        elseif sx == 1 and sy == -1 then slot = 4
-        elseif sx == 0 and sy == -1 then slot = 5
-        elseif sx == -1 and sy == -1 then slot = 6
-        elseif sx == -1 and sy == 0 then slot = 7
-        elseif sx == -1 and sy == 1 then slot = 8
-        end
-
-        -- In macro/stick-release mode, releasing the stick back to neutral casts the aimed slot immediately!
-        -- Also triggers if ooc-releasing is true (stick collapsing to center) so a desynced axis can NEVER leave the wheel stuck open!
-        local oocReleasing = (not PlayerInCombat()) and (self:GetAttribute("ooc-releasing") == true)
-        if self:GetAttribute("toggle-mode") == true and (not down) and (slot == 0 or oocReleasing) then
-            local lastAim = 0
-            if not PlayerInCombat() then
-                lastAim = self:GetAttribute("ooc-last-slot") or 0
-            end
-            if lastAim == 0 then
-                local useCursor = (self:GetAttribute("gamepad-mode") == "CURSOR")
-                if useCursor then
-                    local mx, my = control:GetMousePosition()
-                    local ox, oy = self:GetAttribute("open-mx"), self:GetAttribute("open-my")
-                    local cw, ch = control:GetWidth(), control:GetHeight()
-                    if mx and my and ox and oy and cw and ch then
-                        local dx = (mx - ox) * cw
-                        local dy = (my - oy) * ch
-                        if (dx * dx + dy * dy) >= 576 then
-                            local deg = math.deg(math.atan2(dx, dy))
-                            if deg < 0 then deg = deg + 360 end
-                            lastAim = (math.floor((deg + 22.5) / 45) % 8) + 1
-                        end
-                    end
-                end
-            end
-            if lastAim == 0 then
-                lastAim = self:GetAttribute("last-aim-slot") or 0
-            end
-            if lastAim >= 1 and lastAim <= 8 then
-                self:SetAttribute("is-open", false)
-                self:SetAttribute("toggle-mode", false)
-                self:SetAttribute("secure-slot", 0)
-                self:SetAttribute("last-aim-slot", 0)
-                self:SetAttribute("stick-x", 0)
-                self:SetAttribute("stick-y", 0)
-                self:ClearBindings()
-                control:CallMethod("OnRadialClose", radialID, lastAim)
-                if self:GetAttribute("has-slot" .. lastAim) then
-                    return "slot" .. lastAim
-                end
-                return false
-            end
-        end
-
-        -- Only update last-aim-slot when pushing the stick (down == true) so releasing a diagonal
-        -- (where one axis releases a few ms before the other) never overwrites the diagonal slot!
-        if down and slot > 0 then
-            self:SetAttribute("last-aim-slot", slot)
-        end
-        self:SetAttribute("secure-slot", slot)
-        control:CallMethod("OnSecureAim", radialID, slot)
-        return false
-    end
-
-    if button == "cancel" then
-        if isOpen then
-            self:SetAttribute("is-open", false)
-            self:SetAttribute("toggle-mode", false)
-            self:SetAttribute("secure-slot", 0)
-            self:SetAttribute("last-aim-slot", 0)
-            self:SetAttribute("stick-x", 0)
-            self:SetAttribute("stick-y", 0)
-            self:ClearBindings()
-            control:CallMethod("OnRadialClose", radialID)
-        end
-        return false
-    end
-
-    if button == "macro" then
-        if not isOpen then
-            -- Opened via action bar macro: point Right Stick & release stick (or tap again) to cast!
-            self:SetAttribute("is-open", true)
-            self:SetAttribute("toggle-mode", true)
-            self:SetAttribute("secure-slot", 0)
-            self:SetAttribute("last-aim-slot", 0)
-            self:SetAttribute("stick-x", 0)
-            self:SetAttribute("stick-y", 0)
-
-            local btnName = self:GetName()
-            local stickPrefix = self:GetAttribute("stick-prefix") or "PADRSTICK"
-            for m in ("NONE,SHIFT-,CTRL-,ALT-,CTRL-SHIFT-,ALT-SHIFT-,ALT-CTRL-"):gmatch("[^,]+") do
-                local p = (m == "NONE") and "" or m
-                self:SetBindingClick(true, p .. stickPrefix .. "UP", btnName, "aimU")
-                self:SetBindingClick(true, p .. stickPrefix .. "DOWN", btnName, "aimD")
-                self:SetBindingClick(true, p .. stickPrefix .. "LEFT", btnName, "aimL")
-                self:SetBindingClick(true, p .. stickPrefix .. "RIGHT", btnName, "aimR")
-            end
-            self:SetBindingClick(true, "PAD2", btnName, "cancel")
-            self:SetBindingClick(true, "ESCAPE", btnName, "cancel")
-
-            control:CallMethod("OnRadialOpen", radialID, true)
-            local ox, oy = control:GetMousePosition()
-            self:SetAttribute("open-mx", ox or 0.5)
-            self:SetAttribute("open-my", oy or 0.5)
-            return false
-        else
-            -- Tapping the macro again casts the currently highlighted spell and closes
-            local chosen = 0
-            local useCursor = (self:GetAttribute("gamepad-mode") == "CURSOR")
-            if useCursor then
-                local mx, my = control:GetMousePosition()
-                local ox, oy = self:GetAttribute("open-mx"), self:GetAttribute("open-my")
-                local cw, ch = control:GetWidth(), control:GetHeight()
-                if mx and my and ox and oy and cw and ch then
-                    local dx = (mx - ox) * cw
-                    local dy = (my - oy) * ch
-                    if (dx * dx + dy * dy) >= 576 then
-                        local deg = math.deg(math.atan2(dx, dy))
-                        if deg < 0 then deg = deg + 360 end
-                        chosen = (math.floor((deg + 22.5) / 45) % 8) + 1
-                    end
-                end
-            else
-                -- Out of combat: ALWAYS trust the exact 360-degree analog slot shown on screen first!
-                chosen = self:GetAttribute("ooc-slot") or 0
-                if chosen == 0 then
-                    chosen = self:GetAttribute("ooc-last-slot") or 0
-                end
-            end
-            if chosen == 0 then
-                chosen = self:GetAttribute("secure-slot") or 0
-            end
-            self:SetAttribute("is-open", false)
-            self:SetAttribute("toggle-mode", false)
-            self:SetAttribute("secure-slot", 0)
-            self:SetAttribute("last-aim-slot", 0)
-            self:SetAttribute("stick-x", 0)
-            self:SetAttribute("stick-y", 0)
-            self:ClearBindings()
-            control:CallMethod("OnRadialClose", radialID, chosen)
-
-            if chosen >= 1 and chosen <= 8 and self:GetAttribute("has-slot" .. chosen) then
-                return "slot" .. chosen
-            elseif chosen == 0 and self:GetAttribute("has-center") then
-                return "center"
-            end
-            return false
-        end
-    end
-
-    -- Standard Hold-Release mode (direct controller keybind OR auto-bound action bar slot!)
-    if down then
-        self:SetAttribute("is-open", true)
-        self:SetAttribute("toggle-mode", false)
-        self:SetAttribute("secure-slot", 0)
-        self:SetAttribute("last-aim-slot", 0)
-        self:SetAttribute("stick-x", 0)
-        self:SetAttribute("stick-y", 0)
-
-        local btnName = self:GetName()
-        local stickPrefix = self:GetAttribute("stick-prefix") or "PADRSTICK"
-        local triggerKey = self:GetAttribute("trigger-key") or ""
-        for m in ("NONE,SHIFT-,CTRL-,ALT-,CTRL-SHIFT-,ALT-SHIFT-,ALT-CTRL-"):gmatch("[^,]+") do
-            local p = (m == "NONE") and "" or m
-            self:SetBindingClick(true, p .. stickPrefix .. "UP", btnName, "aimU")
-            self:SetBindingClick(true, p .. stickPrefix .. "DOWN", btnName, "aimD")
-            self:SetBindingClick(true, p .. stickPrefix .. "LEFT", btnName, "aimL")
-            self:SetBindingClick(true, p .. stickPrefix .. "RIGHT", btnName, "aimR")
-        end
-        if not triggerKey:find("PAD2") then
-            self:SetBindingClick(true, "PAD2", btnName, "cancel")
-        end
-        self:SetBindingClick(true, "ESCAPE", btnName, "cancel")
-
-        control:CallMethod("OnRadialOpen", radialID, false)
-        local ox, oy = control:GetMousePosition()
-        self:SetAttribute("open-mx", ox or 0.5)
-        self:SetAttribute("open-my", oy or 0.5)
-        return false
-    else
-        if not isOpen then
-            return false
-        end
-        local chosen = 0
-        local useCursor = (self:GetAttribute("gamepad-mode") == "CURSOR")
-        if useCursor then
-            local mx, my = control:GetMousePosition()
-            local ox, oy = self:GetAttribute("open-mx"), self:GetAttribute("open-my")
-            local cw, ch = control:GetWidth(), control:GetHeight()
-            if mx and my and ox and oy and cw and ch then
-                local dx = (mx - ox) * cw
-                local dy = (my - oy) * ch
-                if (dx * dx + dy * dy) >= 576 then
-                    local deg = math.deg(math.atan2(dx, dy))
-                    if deg < 0 then deg = deg + 360 end
-                    chosen = (math.floor((deg + 22.5) / 45) % 8) + 1
-                end
-            end
-        else
-            -- Out of combat: ALWAYS trust the exact 360-degree analog slot shown on screen first!
-            chosen = self:GetAttribute("ooc-slot") or 0
-            if chosen == 0 then
-                chosen = self:GetAttribute("ooc-last-slot") or 0
-            end
-        end
-        if chosen == 0 then
-            chosen = self:GetAttribute("secure-slot") or 0
-        end
-
-        self:SetAttribute("is-open", false)
-        self:SetAttribute("toggle-mode", false)
-        self:SetAttribute("secure-slot", 0)
-        self:SetAttribute("last-aim-slot", 0)
-        self:SetAttribute("stick-x", 0)
-        self:SetAttribute("stick-y", 0)
-        self:ClearBindings()
-        control:CallMethod("OnRadialClose", radialID, chosen)
-
-        if chosen >= 1 and chosen <= 8 and self:GetAttribute("has-slot" .. chosen) then
-            return "slot" .. chosen
-        elseif chosen == 0 and self:GetAttribute("has-center") then
-            return "center"
-        end
-        return false
-    end
-]=]
+local function CreateSecureRingButton(name)
+    local btn = CreateFrame("Button", name, UIParent, "SecureActionButtonTemplate,SecureHandlerBaseTemplate")
+    btn:SetSize(1, 1)
+    btn:SetPoint("TOPLEFT", UIParent, "TOPLEFT", -20, 20)
+    SecureHandlerSetFrameRef(btn, "ring", wheelFrame)
+    return btn
+end
 
 local function EnsureSecureSystem()
-    if secureControl then return end
-
-    secureControl = CreateFrame("Frame", "SCARadialControl", UIParent, "SecureHandlerBaseTemplate")
-    -- Keep secureControl full-screen and visible (non-interactive) so control:GetMousePosition()
-    -- returns normalized 0..1 screen coordinates inside the RestrictedEnvironment during combat!
-    secureControl:SetAllPoints(UIParent)
-    secureControl:EnableMouse(false)
-    secureControl:Show()
+    EnsureWheelFrame()
+    if aimButton then return end
 
     directBindOwner = CreateFrame("Frame", "SCARadialDirectBindOwner", UIParent)
     slotBindOwner = CreateFrame("Frame", "SCARadialSlotBindOwner", UIParent)
 
-    function secureControl:OnRadialOpen(radialID, isToggle)
-        local radial = ns.GetRadialByID(radialID)
-        if not radial then return end
+    -- Dedicated Aim / Release-to-Cast button (fires on KeyUp regardless of ActionButtonUseKeyDown!)
+    aimButton = CreateSecureRingButton("SCARadialAim")
+    aimButton:RegisterForClicks("AnyDown", "AnyUp")
+    aimButton:SetAttribute("useOnKeyDown", false)
+    SecureHandlerWrapScript(aimButton, "OnClick", aimButton, AIM_ONCLICK_SNIPPET)
 
-        local wf = EnsureWheelFrame()
-        local cfg = ns.db and ns.db.radials or {}
-        local mode = (cfg.gamepadMode or "AUTO"):upper()
-        -- Only hijack hardware cursor if user explicitly picks CURSOR mode;
-        -- default AUTO/STICK keeps Left Stick running 100% uninterrupted in & out of combat!
-        local useCursor = (mode == "CURSOR")
+    -- Dedicated Close button (B / ESC)
+    closeButton = CreateSecureRingButton("SCARadialClose")
+    closeButton:RegisterForClicks("AnyDown")
+    SecureHandlerWrapScript(closeButton, "OnClick", closeButton, [[
+        local ring = self:GetFrameRef("ring")
+        if ring then ring:Hide() end
+        return false
+    ]])
 
-        -- Lock camera yaw/pitch speed while aiming Right Stick, without stopping Left Stick run
-        AcquireGamePadControls(useCursor)
-
-        wf:SetScale(cfg.scale or 1.0)
-        wf:ClearAllPoints()
-        wf:SetPoint("CENTER", UIParent, "CENTER", cfg.centerX or 0, cfg.centerY or 0)
-
-        activeRadialID = radialID
-        activeToggleMode = isToggle == true
-        activeCursorMode = useCursor
-        activeSelectedSlot = 0
-        openTime = GetTime()
-        lastStickEventTime = 0
-        neutralSince = 0
-        prevStickLen = 0
-        peakStickLen = 0
-        snapBackLockUntil = 0
-
-        -- Snapshot starting cursor position (normalized 0..1) right after AcquireGamePadControls
-        local mx, my = GetCursorPosition()
-        local scale = (UIParent and UIParent:GetEffectiveScale()) or 1
-        local uw = (UIParent and UIParent:GetWidth()) or 1920
-        local uh = (UIParent and UIParent:GetHeight()) or 1080
-        openCursorX = (mx and uw > 0) and ((mx / scale) / uw) or 0.5
-        openCursorY = (my and uh > 0) and ((my / scale) / uh) or 0.5
-
-        if not InCombatLockdown() then
-            local btn = triggerButtons[radialID]
-            if btn then
-                btn:SetAttribute("ooc-slot", 0)
-                btn:SetAttribute("ooc-last-slot", 0)
-                btn:SetAttribute("ooc-releasing", false)
-            end
-        end
-
-        PopulateWheelSlots(radial)
-        SetWheelSelection(0, false)
-        wf:Show()
-
-        -- NOTE: Do NOT call wf:EnableGamePadStick(true) here — enabling OnGamePadStick on a
-        -- visible frame swallows Right Stick input before PADRSTICKUP/DOWN/LEFT/RIGHT bindings
-        -- can fire! Passive C_GamePad.GetDeviceMappedState() polling in OnUpdate reads 360-degree
-        -- stick coordinates every frame without blocking stick release events.
-        if ns.radialTrace then
-            ns.AppendRadialLog(string.format("OPEN radial=%d toggle=%s cursor=%s combat=%s",
-                tonumber(radialID) or 0, tostring(isToggle), tostring(useCursor), tostring(InCombatLockdown())))
-        end
-
-        -- Read immediate stick position in direct stick mode in case player already tilted the stick
-        if not useCursor then
-            local sx, sy, slen = PollStickFromMappedState(cfg.stick or "RIGHT")
-            if sx and sy and slen then
-                local sector = StickVectorToSector(sx, sy, slen, cfg.deadzone or 0.30, 0)
-                if sector ~= 0 then
-                    SetWheelSelection(sector, false)
-                end
-            end
-        end
-    end
-
-    function secureControl:OnSecureAim(radialID, slot)
-        if activeRadialID ~= radialID then return end
-        if ns.radialTrace then
-            ns.AppendRadialLog(string.format("SECURE_AIM radial=%d digitalSlot=%s oocSlot=%d",
-                tonumber(radialID) or 0, tostring(slot), tonumber(activeSelectedSlot) or 0))
-        end
-        -- Drive visuals from digital 8-way stick axis events in combat, OR out of combat whenever
-        -- analog polling hasn't recently detected stick movement (e.g., alternative controller mappings).
-        if not activeCursorMode and (InCombatLockdown() or (GetTime() - lastStickEventTime) > 0.25) then
-            SetWheelSelection(slot or 0, true)
-            if not InCombatLockdown() and slot and slot >= 1 and slot <= OUTER_SLOTS then
-                local btn = triggerButtons[radialID]
-                if btn then
-                    btn:SetAttribute("ooc-slot", slot)
-                    btn:SetAttribute("ooc-last-slot", slot)
-                end
-            end
-        end
-    end
-
-    function secureControl:OnRadialClose(radialID, chosenSlot)
-        if activeRadialID and radialID and activeRadialID ~= radialID then
-            return
-        end
-        if ns.radialTrace and chosenSlot ~= nil then
-            local btn = triggerButtons[radialID]
-            local suffix = (chosenSlot == 0) and "center" or ("slot" .. tostring(chosenSlot))
-            local mt = btn and btn:GetAttribute("macrotext-" .. suffix) or "(none)"
-            local msg = string.format("CLOSE radial=%d -> %s | macrotext=%s", tonumber(radialID) or 0, suffix, tostring(mt))
-            ns.AppendRadialLog(msg)
-            ns.Print(msg)
-        end
-        activeRadialID = nil
-        activeToggleMode = false
-        activeCursorMode = false
-        activeSelectedSlot = 0
-        RestoreGamePadControls()
-        if wheelFrame then
-            wheelFrame:Hide()
-        end
-    end
-
-    -- Pre-create the pool of MAX_RADIALS secure action trigger buttons (out of combat at login)
+    -- Pre-create pool of MAX_RADIALS secure trigger buttons (out of combat at login)
     for id = 1, MAX_RADIALS do
-        local btn = CreateFrame("Button", "SCARadialTrigger" .. id, UIParent, "SecureActionButtonTemplate")
-        btn:Hide()
+        local btn = CreateSecureRingButton("SCARadialTrigger" .. id)
         btn:RegisterForClicks("AnyDown", "AnyUp")
-        -- Critical for WoW 10.0+ / Forever: enables typerelease on KeyUp regardless of ActionButtonUseKeyDown!
-        btn:SetAttribute("pressAndHoldAction", true)
+        btn:SetAttribute("useOnKeyDown", false)
         btn:SetAttribute("radial-id", id)
-        btn:SetAttribute("is-open", false)
-        btn:SetAttribute("ooc-slot", 0)
-        btn:SetAttribute("secure-slot", 0)
-        btn:SetAttribute("stick-x", 0)
-        btn:SetAttribute("stick-y", 0)
-
-        secureControl:WrapScript(btn, "OnClick", TRIGGER_PRECLICK_SNIPPET)
+        SecureHandlerWrapScript(btn, "OnClick", btn, TRIGGER_ONCLICK_SNIPPET)
         triggerButtons[id] = btn
     end
 end
 
--- Configure secure attributes on trigger button for a given radial (must be out of combat)
-local function ConfigureTriggerButton(radial)
-    if InCombatLockdown() or not radial then return end
-    local btn = triggerButtons[radial.id]
-    if not btn then return end
-
-    local cfg = ns.db and ns.db.radials or {}
-    local stickPrefix = (cfg.stick == "LEFT") and "PADLSTICK" or "PADRSTICK"
-    btn:SetAttribute("stick-prefix", stickPrefix)
-    btn:SetAttribute("gamepad-mode", (cfg.gamepadMode or "AUTO"):upper())
-    btn:SetAttribute("trigger-key", radial.binding or "")
+-- Configure secure slot attributes for a radial directly on wheelFrame (must be out of combat)
+local function ConfigureRadialAttributes(radial)
+    if InCombatLockdown() or not radial or not wheelFrame then return end
+    local p = "r" .. tostring(radial.id)
 
     for idx = 0, OUTER_SLOTS do
-        local suffix = (idx == 0) and "center" or ("slot" .. idx)
-        local hasAttr = (idx == 0) and "has-center" or ("has-slot" .. idx)
         local entry = radial.slots and radial.slots[idx] or nil
-
-        -- Clear previous attributes cleanly
-        btn:SetAttribute("type-" .. suffix, nil)
-        btn:SetAttribute("typerelease-" .. suffix, nil)
-        btn:SetAttribute("spell-" .. suffix, nil)
-        btn:SetAttribute("item-" .. suffix, nil)
-        btn:SetAttribute("macro-" .. suffix, nil)
-        btn:SetAttribute("macrotext-" .. suffix, nil)
-        btn:SetAttribute(hasAttr, false)
+        wheelFrame:SetAttribute(p .. "-has-" .. idx, false)
+        wheelFrame:SetAttribute(p .. "-type-" .. idx, nil)
+        wheelFrame:SetAttribute(p .. "-macrotext-" .. idx, nil)
+        wheelFrame:SetAttribute(p .. "-macro-" .. idx, nil)
 
         if entry then
             local kind = entry.kind or "spell"
             if kind == "spell" then
                 local sName = (entry.name and ns.RadialGetSpellInfo(entry.name)) or ns.RadialGetSpellInfo(entry.id) or entry.name
                 if sName and sName ~= "" then
-                    -- Use macrotext "/cast <name>" instead of raw type="spell" so held controller
-                    -- trigger modifiers (Shift/Ctrl/Alt -> Focus/Self cast keys) never block self-buffs
-                    -- like Lightning Shield, and multi-rank spells always cast highest rank!
-                    btn:SetAttribute("type-" .. suffix, "macro")
-                    btn:SetAttribute("typerelease-" .. suffix, "macro")
-                    btn:SetAttribute("macrotext-" .. suffix, "/cast " .. sName)
-                    btn:SetAttribute(hasAttr, true)
+                    wheelFrame:SetAttribute(p .. "-type-" .. idx, "macro")
+                    wheelFrame:SetAttribute(p .. "-macrotext-" .. idx, "/cast " .. sName)
+                    wheelFrame:SetAttribute(p .. "-has-" .. idx, true)
                 end
             elseif kind == "item" or kind == "toy" then
                 local iName = ns.RadialGetItemInfo(entry.id or entry.name) or entry.name
                 local useVal = (entry.id and ("item:" .. tostring(entry.id))) or iName
                 if useVal and useVal ~= "" then
-                    btn:SetAttribute("type-" .. suffix, "macro")
-                    btn:SetAttribute("typerelease-" .. suffix, "macro")
-                    btn:SetAttribute("macrotext-" .. suffix, "/use " .. useVal)
-                    btn:SetAttribute(hasAttr, true)
+                    wheelFrame:SetAttribute(p .. "-type-" .. idx, "macro")
+                    wheelFrame:SetAttribute(p .. "-macrotext-" .. idx, "/use " .. useVal)
+                    wheelFrame:SetAttribute(p .. "-has-" .. idx, true)
                 end
             elseif kind == "macro" then
                 local mName = entry.id or entry.name
                 if mName and mName ~= "" then
-                    btn:SetAttribute("type-" .. suffix, "macro")
-                    btn:SetAttribute("typerelease-" .. suffix, "macro")
-                    btn:SetAttribute("macro-" .. suffix, mName)
-                    btn:SetAttribute(hasAttr, true)
+                    wheelFrame:SetAttribute(p .. "-type-" .. idx, "macro")
+                    wheelFrame:SetAttribute(p .. "-macro-" .. idx, mName)
+                    wheelFrame:SetAttribute(p .. "-has-" .. idx, true)
                 end
             end
         end
@@ -2490,8 +2168,8 @@ function ns.SyncAllRadials()
 
     local cfg = ns.db and ns.db.radials or {}
 
-    -- Always enable GamePadStickAxisButtons=1 whenever radials are enabled so Right Stick
-    -- release-to-cast works reliably on every device (even if an older SavedVariables had false)
+    -- Always enable GamePadStickAxisButtons=1 whenever radials are enabled so stick
+    -- release-to-cast works reliably on every device (laptop & Steam Deck)
     if cfg.enabled ~= false then
         cfg.inCombatStickButtons = true
         SafeSetCVar("GamePadStickAxisButtons", "1")
@@ -2501,27 +2179,36 @@ function ns.SyncAllRadials()
         ClearOverrideBindings(directBindOwner)
     end
 
-    -- Clear all trigger buttons first
+    -- Configure wheelFrame stick, deadzone, and layout out of combat
+    local wantLeft = (cfg.stick == "LEFT")
+    wheelFrame:SetAttribute("sca-stick-prefix", wantLeft and "PADLSTICK" or "PADRSTICK")
+    wheelFrame:SetAttribute("sca-stick", GetStickConfigIndex(wantLeft and "Left" or "Right") or (wantLeft and 1 or 2))
+    wheelFrame:SetAttribute("sca-stick-alt", GetStickConfigIndex(wantLeft and "Movement" or "Camera") or (wantLeft and 5 or 6))
+    local dz = math.max(0.15, math.min(0.60, tonumber(cfg.deadzone) or 0.30))
+    wheelFrame:SetAttribute("sca-dz-sq", dz * dz)
+    ApplyWheelLayout()
+
+    -- Clear all radial slot attributes first
     for id = 1, MAX_RADIALS do
-        local btn = triggerButtons[id]
-        if btn then
-            btn:SetAttribute("has-center", false)
-            for s = 1, OUTER_SLOTS do
-                btn:SetAttribute("has-slot" .. s, false)
-            end
+        local p = "r" .. id
+        for s = 0, OUTER_SLOTS do
+            wheelFrame:SetAttribute(p .. "-has-" .. s, false)
+            wheelFrame:SetAttribute(p .. "-type-" .. s, nil)
+            wheelFrame:SetAttribute(p .. "-macrotext-" .. s, nil)
+            wheelFrame:SetAttribute(p .. "-macro-" .. s, nil)
         end
     end
 
     if cfg.enabled == false then
+        if wheelFrame:IsShown() then wheelFrame:Hide() end
         ns.ScanActionBarRadials()
         return
     end
 
     local list = ns.GetRadialsList()
     for _, radial in ipairs(list) do
-        -- Clear any legacy direct keybinds so action bar macros own all controller hotkeys cleanly
         radial.binding = nil
-        ConfigureTriggerButton(radial)
+        ConfigureRadialAttributes(radial)
 
         -- Keep existing macro icon/tooltip fresh, and rename/create SCARad<id> automatically
         radial.macroName = "SCARad" .. tostring(radial.id)
@@ -2538,31 +2225,13 @@ function ns.TestOpenRadial(radialID)
         ns.Print("Cannot open test preview during combat.")
         return
     end
-    if activeRadialID == radialID and wheelFrame and wheelFrame:IsShown() then
-        local btn = triggerButtons[radialID]
-        if btn then
-            ClearOverrideBindings(btn)
-            btn:SetAttribute("is-open", false)
-            btn:SetAttribute("toggle-mode", false)
-        end
-        secureControl:OnRadialClose(radialID)
+    if wheelFrame:IsShown() and wheelFrame:GetAttribute("sca-active-id") == radialID then
+        wheelFrame:Hide()
         return
     end
-    secureControl:OnRadialOpen(radialID, true)
-    -- Bind stick axes + B/ESC temporarily for test wheel preview
-    local btn = triggerButtons[radialID]
-    if btn then
-        local stickPrefix = (ns.db and ns.db.radials and ns.db.radials.stick == "LEFT") and "PADLSTICK" or "PADRSTICK"
-        SetOverrideBindingClick(btn, true, stickPrefix .. "UP", btn:GetName(), "aimU")
-        SetOverrideBindingClick(btn, true, stickPrefix .. "DOWN", btn:GetName(), "aimD")
-        SetOverrideBindingClick(btn, true, stickPrefix .. "LEFT", btn:GetName(), "aimL")
-        SetOverrideBindingClick(btn, true, stickPrefix .. "RIGHT", btn:GetName(), "aimR")
-        SetOverrideBindingClick(btn, true, "PAD2", btn:GetName(), "cancel")
-        SetOverrideBindingClick(btn, true, "ESCAPE", btn:GetName(), "cancel")
-        btn:SetAttribute("is-open", true)
-        btn:SetAttribute("toggle-mode", true)
-        btn:SetAttribute("last-aim-slot", 0)
-    end
+    wheelFrame:SetAttribute("sca-active-id", radialID)
+    wheelFrame:SetAttribute("sca-sticky", nil)
+    wheelFrame:Show()
 end
 
 -- Test whether the client's binding engine actually accepts a given binding string
@@ -2747,12 +2416,11 @@ function ns.InspectRadialGamePad()
         end
         Log(string.format("  #%d %s | DirectBind=%s | Bar: %s",
             r.id, r.name, ns.RadialFormatBinding(r.binding), slotSummary))
-        local btn = triggerButtons[r.id]
         for idx = 0, OUTER_SLOTS do
             local e = r.slots and r.slots[idx]
             if e then
-                local suf = (idx == 0) and "center" or ("slot" .. idx)
-                local mt = btn and btn:GetAttribute("macrotext-" .. suf) or btn and btn:GetAttribute("macro-" .. suf) or "(unset)"
+                local p = "r" .. r.id
+                local mt = wheelFrame and (wheelFrame:GetAttribute(p .. "-macrotext-" .. idx) or wheelFrame:GetAttribute(p .. "-macro-" .. idx)) or "(unset)"
                 Log(string.format("    [%d %s] kind=%s id=%s name=%s -> %s",
                     idx, ns.RADIAL_SLOT_LABELS[idx] or "", tostring(e.kind), tostring(e.id), tostring(e.name), tostring(mt)))
             end

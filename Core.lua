@@ -259,6 +259,7 @@ SlashCmdList["SKIEDUDE"] = function(msg)
         elseif sub == "scale" and tonumber(arg) then
             local sc = math.max(0.6, math.min(1.6, tonumber(arg)))
             ns.db.radials.scale = sc
+            if ns.SyncAllRadials then ns.SyncAllRadials() end
             ns.Print(string.format("Radial wheel scale set to |cffffff00%.0f%%|r", sc * 100))
         elseif sub == "export" or sub == "preset" then
             if ns.ExportRadialPresetsLua then

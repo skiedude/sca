@@ -1048,6 +1048,7 @@ local function EnsureConfigFrame()
     scaleMinus:SetScript("OnClick", function()
         local cfg = ns.db.radials
         cfg.scale = math.max(0.6, math.floor(((cfg.scale or 1.0) - 0.1) * 10 + 0.5) / 10)
+        ns.SyncAllRadials()
         RefreshConfigUI()
     end)
     f.scaleMinus = scaleMinus
@@ -1057,6 +1058,7 @@ local function EnsureConfigFrame()
     scalePlus:SetScript("OnClick", function()
         local cfg = ns.db.radials
         cfg.scale = math.min(1.6, math.floor(((cfg.scale or 1.0) + 0.1) * 10 + 0.5) / 10)
+        ns.SyncAllRadials()
         RefreshConfigUI()
     end)
     f.scalePlus = scalePlus
@@ -1073,6 +1075,7 @@ local function EnsureConfigFrame()
     dzMinus:SetScript("OnClick", function()
         local cfg = ns.db.radials
         cfg.deadzone = math.max(0.15, math.floor(((cfg.deadzone or 0.30) - 0.05) * 100 + 0.5) / 100)
+        ns.SyncAllRadials()
         RefreshConfigUI()
     end)
     f.dzMinus = dzMinus
@@ -1082,6 +1085,7 @@ local function EnsureConfigFrame()
     dzPlus:SetScript("OnClick", function()
         local cfg = ns.db.radials
         cfg.deadzone = math.min(0.60, math.floor(((cfg.deadzone or 0.30) + 0.05) * 100 + 0.5) / 100)
+        ns.SyncAllRadials()
         RefreshConfigUI()
     end)
     f.dzPlus = dzPlus
