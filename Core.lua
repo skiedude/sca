@@ -55,6 +55,9 @@ local defaults = {
         x = 0,
         y = -190,
     },
+    eatDrink = {
+        enabled = true,       -- auto-create and keep global macro SCAEatDrink updated with best food & water
+    },
     characters = {},
 }
 
@@ -73,7 +76,10 @@ end
 
 function ns.GetCharKey()
     local name = UnitName("player") or "Unknown"
-    local realm = GetRealmName() or "Forever"
+    local realm = GetRealmName()
+    if not realm or realm == "" then
+        realm = "Forever"
+    end
     return name .. "-" .. realm
 end
 
@@ -82,9 +88,17 @@ function ns.GetCharDB()
     SCADB.characters = SCADB.characters or {}
     local key = ns.GetCharKey()
     if not SCADB.characters[key] then
-        SCADB.characters[key] = {
-            knownNodes = {}, -- [nodeID or normalizedName] = true
-        }
+        -- Migrate if WoW Forever returned an empty realm name on an earlier login (e.g. "Bison-")
+        local name = UnitName("player") or "Unknown"
+        local emptyRealmKey = name .. "-"
+        if SCADB.characters[emptyRealmKey] then
+            SCADB.characters[key] = SCADB.characters[emptyRealmKey]
+            SCADB.characters[emptyRealmKey] = nil
+        else
+            SCADB.characters[key] = {
+                knownNodes = {}, -- [nodeID or normalizedName] = true
+            }
+        end
     end
     return SCADB.characters[key]
 end
@@ -96,13 +110,19 @@ end
 local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("ADDON_LOADED")
 eventFrame:RegisterEvent("PLAYER_LOGIN")
+eventFrame:RegisterEvent("PLAYER_LOGOUT")
 
 eventFrame:SetScript("OnEvent", function(self, event, arg1)
-    if event == "ADDON_LOADED" and arg1 == addonName then
+    if event == "ADDON_LOADED" and type(arg1) == "string" and arg1:lower() == (addonName or ""):lower() then
         SCADB = CopyDefaults(defaults, SCADB)
         ns.db = SCADB
+    elseif event == "PLAYER_LOGOUT" then
+        if type(ns.db) == "table" then
+            SCADB = ns.db
+        end
     elseif event == "PLAYER_LOGIN" then
-        ns.db = CopyDefaults(defaults, SCADB)
+        SCADB = CopyDefaults(defaults, SCADB)
+        ns.db = SCADB
         ns.charDB = ns.GetCharDB()
 
         local function SafeInit(label, fn)
@@ -115,6 +135,7 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
         end
 
         SafeInit("Ammo", ns.InitAmmo)
+        SafeInit("EatDrink", ns.InitEatDrink)
         SafeInit("FlightPaths", ns.InitFlightPaths)
         SafeInit("Cooldowns", ns.InitCooldowns)
         SafeInit("Radials", ns.InitRadials)
@@ -147,6 +168,33 @@ SlashCmdList["SKIEDUDE"] = function(msg)
         ns.db.ammo.y = -140
         if ns.ResetAmmoPosition then ns.ResetAmmoPosition() end
         ns.Print("Counter position reset to center.")
+    elseif cmd == "food" or cmd == "eat" or cmd == "drink" or cmd == "eatdrink" then
+        local sub = (rest or ""):match("^(%S*)")
+        sub = (sub or ""):lower()
+        if sub == "toggle" or sub == "off" or sub == "on" then
+            if sub == "off" then
+                ns.db.eatDrink.enabled = false
+            elseif sub == "on" then
+                ns.db.eatDrink.enabled = true
+            else
+                ns.db.eatDrink.enabled = not ns.db.eatDrink.enabled
+            end
+            ns.Print("Auto Eat & Drink global macro " .. (ns.db.eatDrink.enabled and "|cff55ff55Enabled|r" or "|cffff5555Disabled|r"))
+            if ns.db.eatDrink.enabled and ns.UpdateEatDrinkMacro then
+                ns.UpdateEatDrinkMacro(true, false)
+            end
+        elseif sub == "status" then
+            if ns.ScanBestEatDrink then
+                local bestFood, bestWater, usesMana = ns.ScanBestEatDrink()
+                local fTxt = bestFood and (bestFood.name .. " (x" .. bestFood.count .. ")") or "none"
+                local wTxt = usesMana and (bestWater and (bestWater.name .. " (x" .. bestWater.count .. ")") or "none") or "n/a (no mana)"
+                ns.Print("SCAEatDrink -> Food: |cffffff00" .. fTxt .. "|r | Water: |cff55ccff" .. wTxt .. "|r")
+            end
+        else
+            if ns.UpdateEatDrinkMacro then
+                ns.UpdateEatDrinkMacro(true, true)
+            end
+        end
     elseif cmd == "ammo" then
         ns.db.ammo.enabled = not ns.db.ammo.enabled
         ns.Print("Ammo counter " .. (ns.db.ammo.enabled and "|cff55ff55Enabled|r" or "|cffff5555Disabled|r"))
@@ -321,6 +369,7 @@ SlashCmdList["SKIEDUDE"] = function(msg)
         print("  |cffffff00/ski totems lock|r / |cffffff00reset|r - Lock/unlock or reset Totem HUD bar")
         print("  |cffffff00/ski lock|r - Lock/unlock the counter frame")
         print("  |cffffff00/ski reset|r - Reset counter position")
+        print("  |cffffff00/ski food|r - Create/pick up global auto Eat & Drink macro (|cffffff00/ski food status|r / |cffffff00toggle|r)")
         print("  |cffffff00/ski ammo|r - Toggle the ammo counter on/off")
         print("  |cffffff00/ski bags|r - Toggle the free bag slots counter on/off")
         print("  |cffffff00/ski autohide|r - Toggle hiding ammo counter when you have 0 ammo")
@@ -391,11 +440,24 @@ function ns.InitCamera()
 end
 
 ------------------------------------------------------------------------
--- In-Game Options > AddOns > Skiedude Custom Addon Settings Page
+-- In-Game Settings (Standalone Controller Window + Interface > AddOns + Main Menu Shortcut)
 ------------------------------------------------------------------------
 
 local settingsPanel
+local standaloneSettingsFrame
 local optionCheckboxes = {}
+local optionRefreshers = {}
+
+local function RefreshOptionsPanel()
+    for _, cb in ipairs(optionCheckboxes) do
+        if cb.getVal then
+            cb:SetChecked(cb.getVal() and true or false)
+        end
+    end
+    for _, fn in ipairs(optionRefreshers) do
+        pcall(fn)
+    end
+end
 
 local function CreateOptionsHeader(parent, text, xOff, yOff)
     local header = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
@@ -411,7 +473,7 @@ local function CreateOptionsHeader(parent, text, xOff, yOff)
     return header
 end
 
-local function CreateOptionsCheckbox(parent, labelText, tooltipText, x, y, getVal, setVal)
+local function CreateOptionsCheckbox(parent, navNodes, labelText, tooltipText, x, y, getVal, setVal)
     local cb = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
     cb:SetSize(24, 24)
     cb:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
@@ -425,7 +487,8 @@ local function CreateOptionsCheckbox(parent, labelText, tooltipText, x, y, getVa
     if (issecretvalue and issecretvalue(w)) or type(w) ~= "number" or w <= 0 then
         w = 160
     end
-    cb:SetHitRectInsets(0, -(math.min(240, math.max(120, w)) + 8), 0, 0)
+    cb.focusRightPad = math.min(230, math.max(110, w)) + 8
+    cb:SetHitRectInsets(0, -cb.focusRightPad, 0, 0)
 
     cb.getVal = getVal
     cb.setVal = setVal
@@ -435,6 +498,7 @@ local function CreateOptionsCheckbox(parent, labelText, tooltipText, x, y, getVa
         if self.setVal then
             self.setVal(checked)
         end
+        RefreshOptionsPanel()
     end)
 
     if tooltipText then
@@ -450,46 +514,235 @@ local function CreateOptionsCheckbox(parent, labelText, tooltipText, x, y, getVa
     end
 
     table.insert(optionCheckboxes, cb)
+    if navNodes then
+        table.insert(navNodes, cb)
+    end
     return cb
 end
 
-local function RefreshOptionsPanel()
-    for _, cb in ipairs(optionCheckboxes) do
-        if cb.getVal then
-            cb:SetChecked(cb.getVal() and true or false)
+-- Attach full spatial D-Pad + Left Stick controller navigation to any settings container
+local function AttachControllerNav(container, navNodes, onClose)
+    local focusBox = CreateFrame("Frame", nil, container)
+    focusBox:SetFrameStrata(container:GetFrameStrata() or "DIALOG")
+    focusBox:SetFrameLevel((container:GetFrameLevel() or 10) + 20)
+    focusBox:Hide()
+
+    local function MakeEdge(p1, p2, w, h)
+        local t = focusBox:CreateTexture(nil, "OVERLAY")
+        t:SetColorTexture(0.0, 0.90, 1.0, 0.98)
+        t:SetPoint(p1, focusBox, p1, 0, 0)
+        t:SetPoint(p2, focusBox, p2, 0, 0)
+        if w then t:SetWidth(w) end
+        if h then t:SetHeight(h) end
+        return t
+    end
+    MakeEdge("TOPLEFT", "TOPRIGHT", nil, 2)
+    MakeEdge("BOTTOMLEFT", "BOTTOMRIGHT", nil, 2)
+    MakeEdge("TOPLEFT", "BOTTOMLEFT", 2, nil)
+    MakeEdge("TOPRIGHT", "BOTTOMRIGHT", 2, nil)
+
+    local focusedNode = nil
+    local lastStickTime = 0
+    local savedFreeLook = nil
+
+    local function IsUsable(w)
+        if not w or not w:IsShown() or not w:IsVisible() then return false end
+        if w.IsEnabled and not w:IsEnabled() then return false end
+        return true
+    end
+
+    local function SetFocusNode(w)
+        if focusedNode and focusedNode.label and focusedNode.label.SetTextColor then
+            focusedNode.label:SetTextColor(1.0, 1.0, 1.0, 1.0)
+        end
+        if not w or not IsUsable(w) then
+            focusedNode = nil
+            focusBox:Hide()
+            return
+        end
+        focusedNode = w
+        if w.label and w.label.SetTextColor then
+            w.label:SetTextColor(1.0, 0.88, 0.25, 1.0)
+        end
+        focusBox:ClearAllPoints()
+        focusBox:SetPoint("TOPLEFT", w, "TOPLEFT", -3, 3)
+        focusBox:SetPoint("BOTTOMRIGHT", w, "BOTTOMRIGHT", (w.focusRightPad or 0) + 3, -3)
+        focusBox:SetFrameLevel((w:GetFrameLevel() or 10) + 12)
+        focusBox:Show()
+    end
+
+    local function GetNodeCenter(w)
+        local cx, cy = w:GetCenter()
+        if not cx or not cy then return nil, nil end
+        -- For checkboxes, anchor X near the checkbox's left side so vertical D-Pad stays inside the same column
+        if w.focusRightPad then
+            cx = cx + 30
+        end
+        return cx, cy
+    end
+
+    local function MoveFocus(dir)
+        if not focusedNode or not IsUsable(focusedNode) then
+            for _, n in ipairs(navNodes) do
+                if IsUsable(n) then SetFocusNode(n); return end
+            end
+            return
+        end
+
+        local fx, fy = GetNodeCenter(focusedNode)
+        if not fx or not fy then return end
+
+        local best, bestScore = nil, math.huge
+        for _, cand in ipairs(navNodes) do
+            if cand ~= focusedNode and IsUsable(cand) then
+                local cx, cy = GetNodeCenter(cand)
+                if cx and cy then
+                    local dx = cx - fx
+                    local dy = cy - fy
+                    local primary, perp = nil, nil
+                    if dir == "UP" and dy > 4 then
+                        primary, perp = dy, math.abs(dx)
+                    elseif dir == "DOWN" and dy < -4 then
+                        primary, perp = -dy, math.abs(dx)
+                    elseif dir == "RIGHT" and dx > 4 then
+                        primary, perp = dx, math.abs(dy)
+                    elseif dir == "LEFT" and dx < -4 then
+                        primary, perp = -dx, math.abs(dy)
+                    end
+                    if primary then
+                        local score = primary + (perp * 2.4)
+                        if score < bestScore then
+                            bestScore = score
+                            best = cand
+                        end
+                    end
+                end
+            end
+        end
+
+        if best then
+            SetFocusNode(best)
         end
     end
-end
 
-function ns.OpenSettingsPanel()
-    if InterfaceOptionsFrame and InterfaceOptionsFrame_OpenToCategory and settingsPanel then
-        InterfaceOptionsFrame_OpenToCategory(settingsPanel)
-        InterfaceOptionsFrame_OpenToCategory(settingsPanel)
-        return
-    end
-    if Settings and Settings.OpenToCategory and ns.settingsCategory then
-        local id = ns.settingsCategory.GetID and ns.settingsCategory:GetID() or ns.settingsCategory.ID
-        if id then
-            Settings.OpenToCategory(id)
+    local function ActivateFocused()
+        if not focusedNode or not IsUsable(focusedNode) then
+            for _, n in ipairs(navNodes) do
+                if IsUsable(n) then SetFocusNode(n); return end
+            end
+            return
+        end
+        -- CheckButton: flip checked state before running OnClick (standard Click() handles both!)
+        if focusedNode.Click then
+            pcall(focusedNode.Click, focusedNode, "LeftButton")
+        else
+            local onClick = focusedNode.GetScript and focusedNode:GetScript("OnClick")
+            if onClick then onClick(focusedNode, "LeftButton") end
         end
     end
+
+    container:SetScript("OnGamePadButtonDown", function(self, button)
+        if not self:IsShown() then return end
+        if button == "PADDUP" then
+            MoveFocus("UP")
+        elseif button == "PADDDOWN" then
+            MoveFocus("DOWN")
+        elseif button == "PADDLEFT" then
+            MoveFocus("LEFT")
+        elseif button == "PADDRIGHT" then
+            MoveFocus("RIGHT")
+        elseif button == "PAD1" then
+            ActivateFocused()
+        elseif button == "PAD2" then
+            if onClose then onClose() else self:Hide() end
+        end
+    end)
+
+    container:SetScript("OnGamePadStick", function(self, _, x, y, len)
+        if not self:IsShown() then return end
+        local mag = type(len) == "number" and len or math.sqrt((x or 0)^2 + (y or 0)^2)
+        if mag < 0.55 then return end
+        local now = GetTime()
+        if (now - lastStickTime) < 0.16 then return end
+        lastStickTime = now
+        if math.abs(x or 0) > math.abs(y or 0) then
+            MoveFocus((x or 0) > 0 and "RIGHT" or "LEFT")
+        else
+            MoveFocus((y or 0) > 0 and "UP" or "DOWN")
+        end
+    end)
+
+    -- CRITICAL: Setting OnGamePadButtonDown / OnGamePadStick automatically enables gamepad capture!
+    -- Explicitly disable both immediately so nothing is captured until OnShow actually opens the window.
+    if container.EnableGamePadButton then pcall(container.EnableGamePadButton, container, false) end
+    if container.EnableGamePadStick then pcall(container.EnableGamePadStick, container, false) end
+
+    container:HookScript("OnShow", function(self)
+        local flFn = IsGamePadFreelookEnabled or IsGamePadFreeLookEnabled
+        if flFn and savedFreeLook == nil then
+            local ok, v = pcall(flFn)
+            savedFreeLook = ok and (v and true or false) or false
+        end
+        if SetGamePadFreeLook then pcall(SetGamePadFreeLook, false) end
+        if self.EnableGamePadButton then pcall(self.EnableGamePadButton, self, true) end
+        if self.EnableGamePadStick then pcall(self.EnableGamePadStick, self, true) end
+        for _, n in ipairs(navNodes) do
+            if IsUsable(n) then SetFocusNode(n); break end
+        end
+    end)
+
+    container:HookScript("OnHide", function(self)
+        focusBox:Hide()
+        if focusedNode and focusedNode.label and focusedNode.label.SetTextColor then
+            focusedNode.label:SetTextColor(1.0, 1.0, 1.0, 1.0)
+        end
+        focusedNode = nil
+        if self.EnableGamePadButton then pcall(self.EnableGamePadButton, self, false) end
+        if self.EnableGamePadStick then pcall(self.EnableGamePadStick, self, false) end
+        if savedFreeLook ~= nil then
+            if SetGamePadFreeLook then pcall(SetGamePadFreeLook, savedFreeLook) end
+            savedFreeLook = nil
+        end
+    end)
 end
 
-function ns.InitOptions()
-    if settingsPanel then return end
-
-    local panel = CreateFrame("Frame", "SCAOptionsPanel", UIParent)
-    panel.name = "Skiedude Custom Addon"
-    settingsPanel = panel
+-- Shared settings layout builder (populates both the standalone controller window and Interface > AddOns panel)
+local function BuildSettingsContents(panel, isStandalone)
+    local navNodes = {}
+    local function AddBtn(btn)
+        table.insert(navNodes, btn)
+        return btn
+    end
 
     local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, -16)
     title:SetText("|cff00ccffSkiedude Custom Addon|r  Settings")
 
+    if isStandalone then
+        local closeBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+        closeBtn:SetSize(26, 22)
+        closeBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -12, -12)
+        closeBtn:SetText("X")
+        closeBtn:SetScript("OnClick", function() panel:Hide() end)
+        AddBtn(closeBtn)
+    else
+        local popBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+        popBtn:SetSize(166, 22)
+        popBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -16, -14)
+        popBtn:SetText("Controller Window")
+        popBtn:SetScript("OnClick", function()
+            if InterfaceOptionsFrame and InterfaceOptionsFrame:IsShown() then
+                InterfaceOptionsFrame:Hide()
+            end
+            ns.OpenSettingsPanel()
+        end)
+        AddBtn(popBtn)
+    end
+
     local subtitle = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
-    subtitle:SetText("Check or uncheck any feature to enable/disable it. Click Reload UI below whenever you want to reload.")
-    subtitle:SetTextColor(0.75, 0.78, 0.82, 1)
+    subtitle:SetText("|cffffd84a[D-Pad / Stick]|r Move   |cffffd84a[A]|r Toggle / Click   |cffffd84a[B]|r Close")
+    subtitle:SetTextColor(0.80, 0.86, 0.94, 1)
 
     local leftX = 16
     local rightX = 310
@@ -497,37 +750,64 @@ function ns.InitOptions()
     -- Left Column: HUD Counters & Cooldowns
     CreateOptionsHeader(panel, "HUD Counters (Ammo & Bags)", leftX, -64)
 
-    CreateOptionsCheckbox(panel, "Ammo Counter", "Show ammo count on the HUD counter frame.", leftX, -88,
+    CreateOptionsCheckbox(panel, navNodes, "Ammo Counter", "Show ammo count on the HUD counter frame.", leftX, -88,
         function() return ns.db and ns.db.ammo and ns.db.ammo.enabled end,
         function(v) ns.db.ammo.enabled = v; if ns.UpdateAmmoDisplay then ns.UpdateAmmoDisplay() end end
     )
-    CreateOptionsCheckbox(panel, "Free Bag Slots Counter", "Show remaining free bag slots on the HUD counter frame.", leftX, -116,
+    CreateOptionsCheckbox(panel, navNodes, "Free Bag Slots Counter", "Show remaining free bag slots on the HUD counter frame.", leftX, -116,
         function() return ns.db and ns.db.ammo and ns.db.ammo.bagsEnabled ~= false end,
         function(v) ns.db.ammo.bagsEnabled = v; if ns.UpdateAmmoDisplay then ns.UpdateAmmoDisplay() end end
     )
-    CreateOptionsCheckbox(panel, "Auto-hide Ammo When 0", "Hide the ammo section automatically when you have 0 ammo.", leftX, -144,
+    CreateOptionsCheckbox(panel, navNodes, "Auto-hide Ammo When 0", "Hide the ammo section automatically when you have 0 ammo.", leftX, -144,
         function() return ns.db and ns.db.ammo and ns.db.ammo.autoHide end,
         function(v) ns.db.ammo.autoHide = v; if ns.UpdateAmmoDisplay then ns.UpdateAmmoDisplay() end end
     )
-    CreateOptionsCheckbox(panel, "Lock Counter Position", "Lock the HUD counter frame against accidental dragging.", leftX, -172,
+    CreateOptionsCheckbox(panel, navNodes, "Lock Counter Position", "Lock the HUD counter frame against accidental dragging.", leftX, -172,
         function() return ns.db and ns.db.ammo and ns.db.ammo.locked end,
         function(v) ns.db.ammo.locked = v; if ns.UpdateAmmoLock then ns.UpdateAmmoLock() end end
     )
 
     CreateOptionsHeader(panel, "Ability Cooldown Numbers", leftX, -220)
 
-    CreateOptionsCheckbox(panel, "Cooldown Countdowns", "Show bold countdown numbers on action bar cooldowns.", leftX, -244,
+    local cdSizeLabel
+    local function RefreshCdSizeLabel()
+        if cdSizeLabel and ns.db and ns.db.cooldowns then
+            local sz = tonumber(ns.db.cooldowns.fontSize) or 18
+            cdSizeLabel:SetText(string.format("Cooldown Font Size: |cffffff00%d|r", sz))
+        end
+    end
+    table.insert(optionRefreshers, RefreshCdSizeLabel)
+
+    CreateOptionsCheckbox(panel, navNodes, "Cooldown Countdowns", "Enable bold outlined gold countdown numbers on all action bar cooldowns (works in combat!).", leftX, -244,
         function() return ns.db and ns.db.cooldowns and ns.db.cooldowns.enabled end,
         function(v) ns.db.cooldowns.enabled = v; if ns.RefreshAllCooldowns then ns.RefreshAllCooldowns() end end
     )
-    CreateOptionsCheckbox(panel, "Show Tenths (< 3s)", "Show tenths of a second (e.g. 2.4) when under 3 seconds.", leftX, -272,
-        function() return ns.db and ns.db.cooldowns and ns.db.cooldowns.tenths end,
-        function(v) ns.db.cooldowns.tenths = v; if ns.RefreshAllCooldowns then ns.RefreshAllCooldowns() end end
-    )
-    CreateOptionsCheckbox(panel, "Show MM:SS Format (< 10m)", "Display M:SS instead of Nm for cooldowns under 10 minutes.", leftX, -300,
-        function() return ns.db and ns.db.cooldowns and ns.db.cooldowns.mmss end,
-        function(v) ns.db.cooldowns.mmss = v; if ns.RefreshAllCooldowns then ns.RefreshAllCooldowns() end end
-    )
+
+    cdSizeLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    cdSizeLabel:SetPoint("TOPLEFT", panel, "TOPLEFT", leftX + 6, -276)
+    RefreshCdSizeLabel()
+
+    local cdSizeMinus = AddBtn(CreateFrame("Button", nil, panel, "UIPanelButtonTemplate"))
+    cdSizeMinus:SetSize(24, 20)
+    cdSizeMinus:SetPoint("LEFT", cdSizeLabel, "RIGHT", 10, 0)
+    cdSizeMinus:SetText("-")
+    cdSizeMinus:SetScript("OnClick", function()
+        local cur = tonumber(ns.db.cooldowns.fontSize) or 18
+        ns.db.cooldowns.fontSize = math.max(10, cur - 2)
+        if ns.RefreshAllCooldowns then ns.RefreshAllCooldowns() end
+        RefreshOptionsPanel()
+    end)
+
+    local cdSizePlus = AddBtn(CreateFrame("Button", nil, panel, "UIPanelButtonTemplate"))
+    cdSizePlus:SetSize(24, 20)
+    cdSizePlus:SetPoint("LEFT", cdSizeMinus, "RIGHT", 4, 0)
+    cdSizePlus:SetText("+")
+    cdSizePlus:SetScript("OnClick", function()
+        local cur = tonumber(ns.db.cooldowns.fontSize) or 18
+        ns.db.cooldowns.fontSize = math.min(32, cur + 2)
+        if ns.RefreshAllCooldowns then ns.RefreshAllCooldowns() end
+        RefreshOptionsPanel()
+    end)
 
     CreateOptionsHeader(panel, "Shaman Totems (Call of the Elements)", leftX, -334)
 
@@ -538,12 +818,13 @@ function ns.InitOptions()
             totemScaleLabel:SetText(string.format("Totem Bar Scale: |cffffff00%d%%|r", math.floor(sc * 100 + 0.5)))
         end
     end
+    table.insert(optionRefreshers, RefreshTotemScaleLabel)
 
-    CreateOptionsCheckbox(panel, "Shaman Totem HUD Bar", "Show compact 4-element Call of the Elements HUD bar with active totem timers (Shamans only).", leftX, -356,
+    CreateOptionsCheckbox(panel, navNodes, "Shaman Totem HUD Bar", "Show compact 4-element Call of the Elements HUD bar with active totem timers (Shamans only).", leftX, -356,
         function() return ns.db and ns.db.totems and ns.db.totems.enabled ~= false end,
         function(v) ns.db.totems.enabled = v; if ns.UpdateTotemHUD then ns.UpdateTotemHUD() end end
     )
-    CreateOptionsCheckbox(panel, "Lock Totem HUD Bar", "Lock the Shaman Totem HUD bar position (unlock to drag anywhere on the bar; Shift-drag always moves it).", leftX, -382,
+    CreateOptionsCheckbox(panel, navNodes, "Lock Totem HUD Bar", "Lock the Shaman Totem HUD bar position (unlock to drag anywhere on the bar; Shift-drag always moves it).", leftX, -382,
         function() return ns.db and ns.db.totems and ns.db.totems.locked == true end,
         function(v) ns.db.totems.locked = v; if ns.UpdateTotemHUD then ns.UpdateTotemHUD() end end
     )
@@ -552,7 +833,7 @@ function ns.InitOptions()
     totemScaleLabel:SetPoint("TOPLEFT", panel, "TOPLEFT", leftX + 6, -412)
     RefreshTotemScaleLabel()
 
-    local totemScaleMinus = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    local totemScaleMinus = AddBtn(CreateFrame("Button", nil, panel, "UIPanelButtonTemplate"))
     totemScaleMinus:SetSize(24, 20)
     totemScaleMinus:SetPoint("LEFT", totemScaleLabel, "RIGHT", 10, 0)
     totemScaleMinus:SetText("-")
@@ -560,10 +841,10 @@ function ns.InitOptions()
         local cur = tonumber(ns.db.totems.scale) or 1.0
         ns.db.totems.scale = math.max(0.5, math.floor((cur - 0.1) * 10 + 0.5) / 10)
         if ns.UpdateTotemHUD then ns.UpdateTotemHUD() end
-        RefreshTotemScaleLabel()
+        RefreshOptionsPanel()
     end)
 
-    local totemScalePlus = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    local totemScalePlus = AddBtn(CreateFrame("Button", nil, panel, "UIPanelButtonTemplate"))
     totemScalePlus:SetSize(24, 20)
     totemScalePlus:SetPoint("LEFT", totemScaleMinus, "RIGHT", 4, 0)
     totemScalePlus:SetText("+")
@@ -571,37 +852,37 @@ function ns.InitOptions()
         local cur = tonumber(ns.db.totems.scale) or 1.0
         ns.db.totems.scale = math.min(2.0, math.floor((cur + 0.1) * 10 + 0.5) / 10)
         if ns.UpdateTotemHUD then ns.UpdateTotemHUD() end
-        RefreshTotemScaleLabel()
+        RefreshOptionsPanel()
     end)
 
-    -- Right Column: World Map & Custom Controller Radials
+    -- Right Column: World Map, Custom Radials, Camera & Eat/Drink
     CreateOptionsHeader(panel, "World Map (Flight Paths & Levels)", rightX, -64)
 
-    CreateOptionsCheckbox(panel, "Flight Path Map Pins", "Show flight master pins on the World Map.", rightX, -88,
+    CreateOptionsCheckbox(panel, navNodes, "Flight Path Map Pins", "Show flight master pins on the World Map.", rightX, -88,
         function() return ns.db and ns.db.flightPaths and ns.db.flightPaths.enabled end,
         function(v) ns.db.flightPaths.enabled = v; if ns.RefreshFlightPins then ns.RefreshFlightPins() end end
     )
-    CreateOptionsCheckbox(panel, "Show Discovered Flight Paths", "Show both discovered and undiscovered flight paths.", rightX, -116,
+    CreateOptionsCheckbox(panel, navNodes, "Show Discovered Flight Paths", "Show both discovered and undiscovered flight paths.", rightX, -116,
         function() return ns.db and ns.db.flightPaths and ns.db.flightPaths.showDiscovered end,
         function(v) ns.db.flightPaths.showDiscovered = v; if ns.RefreshFlightPins then ns.RefreshFlightPins() end end
     )
-    CreateOptionsCheckbox(panel, "World Map Zone Levels", "Show color-coded zone level ranges on the World Map.", rightX, -144,
+    CreateOptionsCheckbox(panel, navNodes, "World Map Zone Levels", "Show color-coded zone level ranges on the World Map.", rightX, -144,
         function() return ns.db and ns.db.flightPaths and ns.db.flightPaths.showZoneLevels ~= false end,
         function(v) ns.db.flightPaths.showZoneLevels = v; if ns.RefreshZoneLevelDisplay then ns.RefreshZoneLevelDisplay() end end
     )
 
     CreateOptionsHeader(panel, "Custom Controller Radials", rightX, -220)
 
-    CreateOptionsCheckbox(panel, "Custom Radial Menus", "Enable custom controller radial menus and bindings.", rightX, -244,
+    CreateOptionsCheckbox(panel, navNodes, "Custom Radial Menus", "Enable custom controller radial menus and bindings.", rightX, -244,
         function() return ns.db and ns.db.radials and ns.db.radials.enabled ~= false end,
         function(v) ns.db.radials.enabled = v; if ns.SyncAllRadials then ns.SyncAllRadials() end end
     )
-    CreateOptionsCheckbox(panel, "Yellow Triangle on Action Bars", "Show a yellow triangle above action bar buttons holding radial macros.", rightX, -272,
+    CreateOptionsCheckbox(panel, navNodes, "Yellow Triangle on Action Bars", "Show a yellow triangle above action bar buttons holding radial macros.", rightX, -272,
         function() return ns.db and ns.db.radials and ns.db.radials.showTriangles ~= false end,
         function(v) ns.db.radials.showTriangles = v; if ns.ScanActionBarRadials then ns.ScanActionBarRadials() end end
     )
 
-    CreateOptionsHeader(panel, "Camera", rightX, -312)
+    CreateOptionsHeader(panel, "Camera & Consumables", rightX, -312)
 
     local zoomFactorLabel
     local function RefreshZoomLabel()
@@ -610,13 +891,14 @@ function ns.InitOptions()
             zoomFactorLabel:SetText(string.format("Max Zoom Factor: |cffffff00%.1fx|r", factor))
         end
     end
+    table.insert(optionRefreshers, RefreshZoomLabel)
 
-    CreateOptionsCheckbox(panel, "Extended Max Camera Zoom", "Unlocks cameraDistanceMaxZoomFactor up to 4.0x (beyond the native 2.0x UI slider limit) so you can zoom out much further.", rightX, -336,
+    CreateOptionsCheckbox(panel, navNodes, "Extended Max Camera Zoom", "Unlocks cameraDistanceMaxZoomFactor up to 4.0x (beyond the native 2.0x UI slider limit) so you can zoom out much further.", rightX, -336,
         function() return ns.db and ns.db.camera and ns.db.camera.extendedZoom ~= false end,
         function(v)
             ns.db.camera.extendedZoom = v
             if ns.ApplyCameraZoom then ns.ApplyCameraZoom() end
-            RefreshZoomLabel()
+            RefreshOptionsPanel()
         end
     )
 
@@ -624,7 +906,7 @@ function ns.InitOptions()
     zoomFactorLabel:SetPoint("TOPLEFT", panel, "TOPLEFT", rightX + 6, -368)
     RefreshZoomLabel()
 
-    local zoomMinus = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    local zoomMinus = AddBtn(CreateFrame("Button", nil, panel, "UIPanelButtonTemplate"))
     zoomMinus:SetSize(24, 20)
     zoomMinus:SetPoint("LEFT", zoomFactorLabel, "RIGHT", 10, 0)
     zoomMinus:SetText("-")
@@ -634,10 +916,9 @@ function ns.InitOptions()
         ns.db.camera.extendedZoom = true
         ns.ApplyCameraZoom()
         RefreshOptionsPanel()
-        RefreshZoomLabel()
     end)
 
-    local zoomPlus = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    local zoomPlus = AddBtn(CreateFrame("Button", nil, panel, "UIPanelButtonTemplate"))
     zoomPlus:SetSize(24, 20)
     zoomPlus:SetPoint("LEFT", zoomMinus, "RIGHT", 4, 0)
     zoomPlus:SetText("+")
@@ -647,46 +928,65 @@ function ns.InitOptions()
         ns.db.camera.extendedZoom = true
         ns.ApplyCameraZoom()
         RefreshOptionsPanel()
-        RefreshZoomLabel()
     end)
 
-    -- Bottom Divider & Buttons
+    CreateOptionsCheckbox(panel, navNodes, "Auto Eat & Drink Macro", "Automatically creates and keeps a global (account-wide) macro 'SCAEatDrink' updated with your best conjured or regular food & water.", rightX, -396,
+        function() return ns.db and ns.db.eatDrink and ns.db.eatDrink.enabled ~= false end,
+        function(v)
+            ns.db.eatDrink.enabled = v
+            if v and ns.UpdateEatDrinkMacro then ns.UpdateEatDrinkMacro(true, false) end
+        end
+    )
+
+    local eatDrinkBtn = AddBtn(CreateFrame("Button", nil, panel, "UIPanelButtonTemplate"))
+    eatDrinkBtn:SetSize(166, 22)
+    eatDrinkBtn:SetPoint("TOPLEFT", panel, "TOPLEFT", rightX + 26, -422)
+    eatDrinkBtn:SetText("Pick Up Eat/Drink Macro")
+    eatDrinkBtn:SetScript("OnClick", function()
+        if ns.UpdateEatDrinkMacro then
+            ns.UpdateEatDrinkMacro(true, true)
+        end
+    end)
+
+    -- Bottom Divider & Action Buttons
     local bottomDivider = panel:CreateTexture(nil, "ARTWORK")
     bottomDivider:SetHeight(1)
-    bottomDivider:SetPoint("TOPLEFT", panel, "TOPLEFT", leftX, -442)
-    bottomDivider:SetWidth(560)
+    bottomDivider:SetPoint("TOPLEFT", panel, "TOPLEFT", leftX, -454)
+    bottomDivider:SetWidth(568)
     bottomDivider:SetColorTexture(0.55, 0.48, 0.26, 0.55)
 
-    local reloadBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    local reloadBtn = AddBtn(CreateFrame("Button", nil, panel, "UIPanelButtonTemplate"))
     reloadBtn:SetSize(110, 28)
-    reloadBtn:SetPoint("TOPLEFT", panel, "TOPLEFT", leftX, -456)
+    reloadBtn:SetPoint("TOPLEFT", panel, "TOPLEFT", leftX, -468)
     reloadBtn:SetText("Reload UI")
     reloadBtn:SetScript("OnClick", function()
         ReloadUI()
     end)
 
-    local radialBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    local radialBtn = AddBtn(CreateFrame("Button", nil, panel, "UIPanelButtonTemplate"))
     radialBtn:SetSize(148, 28)
     radialBtn:SetPoint("LEFT", reloadBtn, "RIGHT", 8, 0)
-    radialBtn:SetText("Radial Editor (/ski)")
+    radialBtn:SetText("Radial Editor")
     radialBtn:SetScript("OnClick", function()
+        if isStandalone then panel:Hide() end
         if ns.ToggleRadialConfig then
             ns.ToggleRadialConfig()
         end
     end)
 
-    local totemBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    local totemBtn = AddBtn(CreateFrame("Button", nil, panel, "UIPanelButtonTemplate"))
     totemBtn:SetSize(146, 28)
     totemBtn:SetPoint("LEFT", radialBtn, "RIGHT", 8, 0)
     totemBtn:SetText("Totem Wheel")
     totemBtn:SetScript("OnClick", function()
+        if isStandalone then panel:Hide() end
         if ns.OpenTotemWheel then
             ns.OpenTotemWheel()
         end
     end)
 
-    local resetPosBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    resetPosBtn:SetSize(136, 28)
+    local resetPosBtn = AddBtn(CreateFrame("Button", nil, panel, "UIPanelButtonTemplate"))
+    resetPosBtn:SetSize(140, 28)
     resetPosBtn:SetPoint("LEFT", totemBtn, "RIGHT", 8, 0)
     resetPosBtn:SetText("Reset HUD Positions")
     resetPosBtn:SetScript("OnClick", function()
@@ -706,11 +1006,188 @@ function ns.InitOptions()
 
     panel:SetScript("OnShow", function()
         RefreshOptionsPanel()
-        RefreshZoomLabel()
-        RefreshTotemScaleLabel()
     end)
 
-    -- Register with Interface > AddOns (classic/WoW Forever InterfaceOptionsFrame) or modern Settings UI
+    return navNodes
+end
+
+-- Add a direct "Skiedude Addon" shortcut right on the Main Menu (GameMenuFrame)
+local function InstallGameMenuShortcut()
+    if not GameMenuFrame then return end
+
+    local function OpenFromGameMenu()
+        if HideUIPanel then
+            pcall(HideUIPanel, GameMenuFrame)
+        else
+            GameMenuFrame:Hide()
+        end
+        ns.OpenSettingsPanel()
+    end
+
+    -- Modern GameMenuFrame (InitButtons + AddButton pool):
+    -- Place right below "AddOns" in the middle of the Game Menu (no extra section gap)
+    -- so both mouse and controller D-Pad pass straight through it cleanly!
+    if type(GameMenuFrame.InitButtons) == "function" and type(GameMenuFrame.AddButton) == "function" then
+        hooksecurefunc(GameMenuFrame, "InitButtons", function(self)
+            local ok, btn = pcall(self.AddButton, self, "|cff00ccffSkiedude Addon|r", OpenFromGameMenu)
+            if not ok or not btn then return end
+
+            -- Locate "AddOns" (fallback "Options") to slot right below it in the middle of the menu
+            local anchor = nil
+            local function ScanList(list)
+                if type(list) ~= "table" then return end
+                for _, b in ipairs(list) do
+                    if b and b ~= btn and b.GetText then
+                        local t = b:GetText()
+                        if t == _G.ADDONS or t == "AddOns" then
+                            anchor = b
+                            return
+                        elseif not anchor and (t == _G.GAMEMENU_OPTIONS or t == "Options") then
+                            anchor = b
+                        end
+                    end
+                end
+            end
+
+            if self.buttonPool and self.buttonPool.EnumerateActive then
+                local active = {}
+                for b in self.buttonPool:EnumerateActive() do
+                    table.insert(active, b)
+                end
+                ScanList(active)
+            end
+            if not anchor and type(self.buttons) == "table" then
+                ScanList(self.buttons)
+            end
+            if not anchor and self.GetLayoutChildren then
+                local okC, children = pcall(self.GetLayoutChildren, self)
+                if okC then ScanList(children) end
+            end
+
+            if anchor and type(anchor.layoutIndex) == "number" then
+                btn.layoutIndex = anchor.layoutIndex + 0.5
+                btn.topPadding = nil
+            end
+
+            -- Keep self.buttons array in exact visual order if GameMenuFrame tracks one for D-Pad focus
+            if type(self.buttons) == "table" and anchor then
+                for i = #self.buttons, 1, -1 do
+                    if self.buttons[i] == btn then
+                        table.remove(self.buttons, i)
+                    end
+                end
+                for i, b in ipairs(self.buttons) do
+                    if b == anchor then
+                        table.insert(self.buttons, i + 1, btn)
+                        break
+                    end
+                end
+            end
+
+            if self.MarkDirty then pcall(self.MarkDirty, self) end
+            if self.Layout then pcall(self.Layout, self) end
+        end)
+        return
+    end
+
+    -- Classic GameMenuFrame fallback: insert button below AddOns / Macros and resize cleanly
+    if not _G.SCAGameMenuButton then
+        local btn = CreateFrame("Button", "SCAGameMenuButton", GameMenuFrame, "GameMenuButtonTemplate")
+        btn:SetText("|cff00ccffSkiedude Addon|r")
+        btn:SetScript("OnClick", OpenFromGameMenu)
+
+        local function LayoutClassicMenuButton()
+            local anchor = _G.GameMenuButtonAddons or _G.GameMenuButtonMacros or _G.GameMenuButtonOptions
+            if not anchor then return end
+            btn:SetSize(anchor:GetWidth() or 144, anchor:GetHeight() or 21)
+            btn:ClearAllPoints()
+            btn:SetPoint("TOP", anchor, "BOTTOM", 0, -4)
+            btn:Show()
+
+            -- Shift buttons below anchor down once per show if needed
+            local below = _G.GameMenuButtonLogout
+            if below and not btn._shiftedHeight then
+                local pt, rel, relPt, ox, oy = below:GetPoint(1)
+                if rel == anchor then
+                    below:ClearAllPoints()
+                    below:SetPoint(pt or "TOP", btn, relPt or "BOTTOM", ox or 0, oy or -16)
+                end
+                local curH = GameMenuFrame:GetHeight()
+                if type(curH) == "number" and curH > 0 then
+                    GameMenuFrame:SetHeight(curH + (btn:GetHeight() or 21) + 6)
+                end
+                btn._shiftedHeight = true
+            end
+        end
+
+        GameMenuFrame:HookScript("OnShow", function()
+            pcall(LayoutClassicMenuButton)
+        end)
+    end
+end
+
+function ns.OpenSettingsPanel()
+    if standaloneSettingsFrame then
+        if standaloneSettingsFrame:IsShown() then
+            standaloneSettingsFrame:Hide()
+        else
+            RefreshOptionsPanel()
+            standaloneSettingsFrame:Show()
+        end
+        return
+    end
+    if InterfaceOptionsFrame and InterfaceOptionsFrame_OpenToCategory and settingsPanel then
+        InterfaceOptionsFrame_OpenToCategory(settingsPanel)
+        InterfaceOptionsFrame_OpenToCategory(settingsPanel)
+    elseif Settings and Settings.OpenToCategory and ns.settingsCategory then
+        local id = ns.settingsCategory.GetID and ns.settingsCategory:GetID() or ns.settingsCategory.ID
+        if id then
+            Settings.OpenToCategory(id)
+        end
+    end
+end
+
+function ns.InitOptions()
+    if settingsPanel then return end
+
+    -- 1. Standalone Controller-First Settings Window (opened from Main Menu -> "Skiedude Addon" or /ski options)
+    local win = CreateFrame("Frame", "SCASettingsFrame", UIParent)
+    win:SetSize(600, 512)
+    win:SetPoint("CENTER", UIParent, "CENTER", 0, 16)
+    win:SetFrameStrata("DIALOG")
+    win:SetFrameLevel(80)
+    win:SetMovable(true)
+    win:SetClampedToScreen(true)
+    win:EnableMouse(true)
+    win:RegisterForDrag("LeftButton")
+    win:SetScript("OnDragStart", win.StartMoving)
+    win:SetScript("OnDragStop", win.StopMovingOrSizing)
+    win:Hide()
+
+    local wBg = win:CreateTexture(nil, "BACKGROUND", nil, -2)
+    wBg:SetAllPoints()
+    wBg:SetColorTexture(0.06, 0.06, 0.08, 0.96)
+    local wBorder = win:CreateTexture(nil, "BACKGROUND", nil, -3)
+    wBorder:SetPoint("TOPLEFT", -1, 1)
+    wBorder:SetPoint("BOTTOMRIGHT", 1, -1)
+    wBorder:SetColorTexture(0.62, 0.52, 0.26, 0.95)
+
+    if UISpecialFrames then
+        table.insert(UISpecialFrames, "SCASettingsFrame")
+    end
+
+    local winNodes = BuildSettingsContents(win, true)
+    AttachControllerNav(win, winNodes, function() win:Hide() end)
+    standaloneSettingsFrame = win
+
+    -- 2. Standard Interface > AddOns > Skiedude Custom Addon panel (starts hidden, no global gamepad capture)
+    local panel = CreateFrame("Frame", "SCAOptionsPanel", UIParent)
+    panel:Hide()
+    panel.name = "Skiedude Custom Addon"
+    settingsPanel = panel
+
+    BuildSettingsContents(panel, false)
+
     if InterfaceOptionsFrame and InterfaceOptions_AddCategory then
         pcall(InterfaceOptions_AddCategory, panel)
     elseif Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory then
@@ -720,4 +1197,7 @@ function ns.InitOptions()
             ns.settingsCategory = category
         end
     end
+
+    -- 3. Main Menu (ESC / Start) shortcut straight to Skiedude Addon settings
+    InstallGameMenuShortcut()
 end

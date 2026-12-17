@@ -4,8 +4,8 @@ Personal World of Warcraft: Forever addon featuring controller-first custom radi
 
 ## Features & Commands (`/ski`)
 
-- **In-Game Settings Page (`/ski options` or `Interface > AddOns > Skiedude Custom Addon`)**
-  - Checkboxes to enable/disable every module, scale/zoom adjusters, and a quick **Reload UI** button.
+- **Controller-Friendly Settings & Main Menu Shortcut (`Main Menu -> Skiedude Addon` or `/ski options`)**
+  - Direct shortcut on the Escape / Start Main Menu that opens a full D-Pad/Stick-navigable Settings window (`[D-Pad]` Move, `[A]` Toggle/Click, `[B]` Close) with checkboxes for every module, scale/zoom adjusters, macro pick-up, Radial Editor, Totem Wheel, and **Reload UI**.
 - **Custom Controller Radial Menus (`/ski radial`)**
   - Create custom 8+1 circular radial wheels styled to match WoW Forever's native controller flyouts.
   - Full spatial D-Pad navigation in the editor for Steam Deck / handheld play.
@@ -15,6 +15,8 @@ Personal World of Warcraft: Forever addon featuring controller-first custom radi
   - Mouse-free controller Radial Totem Wheel to swap Fire, Earth, Water, and Air totems for Call of the Elements / Ancestors / Spirits (`/ski totems macro` puts an opener macro on your controller bar).
 - **Extended Max Camera Zoom (`/ski zoom [1.0-4.0]`)**
   - Unlocks `cameraDistanceMaxZoomFactor` up to `4.0x` past the native `2.0x` UI slider cap.
+- **Global Auto Eat & Drink Macro (`/ski food`, `/ski eat`)**
+  - Automatically creates and updates an account-wide macro (`SCAEatDrink`) with your best food & water (prioritizing conjured mage food/water first, then plain food/water, then buff food) so one press eats and drinks simultaneously on any character.
 - **HUD Counters (`/ski ammo`, `/ski bags`, `/ski lock`, `/ski reset`)**
   - Tracks equipped/bagged ammo and free general bag slots (excluding quivers and ammo pouches).
 - **Cooldown Countdowns (`/ski cd [tenths|mmss|size]`)**

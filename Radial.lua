@@ -1085,13 +1085,38 @@ local AFTER_RELEASE_MAX  = 0.45
 
 local function SafeSetCVarAnytime(name, value)
     if C_CVar and C_CVar.SetCVar then
-        local ok = pcall(C_CVar.SetCVar, name, tostring(value))
-        return ok
+        local ok, res = pcall(C_CVar.SetCVar, name, tostring(value))
+        return ok and res ~= false
     elseif SetCVar then
-        local ok = pcall(SetCVar, name, tostring(value))
-        return ok
+        local ok, res = pcall(SetCVar, name, tostring(value))
+        return ok and res ~= false
     end
     return false
+end
+
+local AXIS_CVAR = "GamePadStickAxisButtons"
+
+-- Only enable GamePadStickAxisButtons while OUR wheel is actively open!
+-- Leaving it on globally sends virtual PADRSTICK* key presses that immediately close WoW's built-in radial menus.
+local function EnableAxisButtonsForWheel()
+    local cur = SafeGetCVar(AXIS_CVAR)
+    if cur ~= "1" then
+        if ns.db and ns.db.radials and ns.db.radials.axisSaved == nil then
+            ns.db.radials.axisSaved = cur or "0"
+        end
+        SafeSetCVarAnytime(AXIS_CVAR, "1")
+    end
+end
+
+local function RestoreAxisButtonsAfterWheel()
+    if wheelFrame and wheelFrame:IsShown() then
+        return
+    end
+    if ns.db and ns.db.radials and ns.db.radials.axisSaved ~= nil then
+        if SafeSetCVarAnytime(AXIS_CVAR, ns.db.radials.axisSaved) then
+            ns.db.radials.axisSaved = nil
+        end
+    end
 end
 
 local function GetStickConfigIndex(name)
@@ -1769,6 +1794,12 @@ local function EnsureWheelFrame()
 
     wheelFrame:HookScript("OnShow", function(self)
         afterCapture:Hide()
+        self:SetAlpha(1)
+        EnableAxisButtonsForWheel()
+        local native = _G.GamepadRadial
+        if native and native.IsShown and native:IsShown() and not InCombatLockdown() then
+            pcall(native.Hide, native)
+        end
         activeWasArmed = false
         activeRadialID = self:GetAttribute("sca-active-id")
         local radial = ns.GetRadialByID(activeRadialID)
@@ -1785,6 +1816,7 @@ local function EnsureWheelFrame()
 
     wheelFrame:HookScript("OnHide", function()
         SetStickCaptureEnabled(false)
+        RestoreAxisButtonsAfterWheel()
         if IsAimStickPushed(AFTER_RELEASE_SQ) then
             afterCapture.held = 0
             afterCapture:Show()
@@ -1796,6 +1828,20 @@ local function EnsureWheelFrame()
         activeRadialID = nil
         activeSelectedSlot = 0
     end)
+
+    if EventRegistry and EventRegistry.RegisterCallback then
+        EventRegistry:RegisterCallback("Gamepad.ShowMainMenu", function()
+            if not wheelFrame or not wheelFrame:IsShown() then return end
+            if InCombatLockdown() then
+                wheelFrame:SetAlpha(0)
+            else
+                wheelFrame:Hide()
+            end
+        end, wheelFrame)
+        EventRegistry:RegisterCallback("Gamepad.HideMainMenu", function()
+            if wheelFrame then wheelFrame:SetAlpha(1) end
+        end, wheelFrame)
+    end
 
     wheelFrame:HookScript("OnAttributeChanged", function(self, name, value)
         if name == "sca-active-id" and self:IsShown() and type(value) == "number" then
@@ -2255,13 +2301,6 @@ function ns.SyncAllRadials()
 
     local cfg = ns.db and ns.db.radials or {}
 
-    -- Always enable GamePadStickAxisButtons=1 whenever radials are enabled so stick
-    -- release-to-cast works reliably on every device (laptop & Steam Deck)
-    if cfg.enabled ~= false then
-        cfg.inCombatStickButtons = true
-        SafeSetCVar("GamePadStickAxisButtons", "1")
-    end
-
     if directBindOwner then
         ClearOverrideBindings(directBindOwner)
     end
@@ -2552,6 +2591,19 @@ function ns.InitRadials()
     EnsureSecureSystem()
     EnsureWheelFrame()
 
+    -- Restore GamePadStickAxisButtons if a previous session reloaded mid-wheel, and perform a
+    -- one-time cleanup if an older addon version left it enabled globally (which breaks built-in radials).
+    if ns.db and ns.db.radials then
+        if ns.db.radials.axisSaved ~= nil then
+            RestoreAxisButtonsAfterWheel()
+        elseif not ns.db.radials.axisScopedMigrated then
+            if SafeGetCVar(AXIS_CVAR) == "1" then
+                SafeSetCVarAnytime(AXIS_CVAR, "0")
+            end
+            ns.db.radials.axisScopedMigrated = true
+        end
+    end
+
     -- Auto-load committed class presets on fresh characters (e.g. first login on Steam Deck via WoWDeck)
     ns.charDB = ns.charDB or ns.GetCharDB()
     if not ns.charDB.presetsInitialized then
@@ -2591,6 +2643,7 @@ function ns.InitRadials()
 
     ev:SetScript("OnEvent", function(_, event)
         if event == "PLAYER_REGEN_ENABLED" then
+            RestoreAxisButtonsAfterWheel()
             if pendingCombatSync then
                 ns.SyncAllRadials()
             else
