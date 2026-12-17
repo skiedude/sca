@@ -15,6 +15,8 @@ Personal World of Warcraft: Forever addon featuring controller-first custom radi
   - Mouse-free controller Radial Totem Wheel to swap Fire, Earth, Water, and Air totems for Call of the Elements / Ancestors / Spirits (`/ski totems macro` puts an opener macro on your controller bar).
 - **Extended Max Camera Zoom (`/ski zoom [1.0-4.0]`)**
   - Unlocks `cameraDistanceMaxZoomFactor` up to `4.0x` past the native `2.0x` UI slider cap.
+- **Cross Party Frames (`Main Menu -> Skiedude Addon` or `/ski party`)**
+  - Toggleable layout that rearranges Blizzard's built-in **Raid-Style Party Frames** (`CompactPartyFrameMember1..5`) into a controller LB + D-Pad cross (Player above Top; `Up = Party 1`, `Right = Party 2`, `Down = Party 3`, `Left = Party 4`) with D-Pad direction badges — preserving native class colors, power bars, and combat-safe dispellable-only debuffs!
 - **Global Auto Eat & Drink Macro (`/ski food`, `/ski eat`)**
   - Automatically creates and updates an account-wide macro (`SCAEatDrink`) with your best food & water (prioritizing conjured mage food/water first, then plain food/water, then buff food) so one press eats and drinks simultaneously on any character.
 - **HUD Counters (`/ski ammo`, `/ski bags`, `/ski lock`, `/ski reset`)**

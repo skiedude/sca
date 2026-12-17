@@ -58,6 +58,15 @@ local defaults = {
     eatDrink = {
         enabled = true,       -- auto-create and keep global macro SCAEatDrink updated with best food & water
     },
+    partyCross = {
+        enabled = true,       -- custom LB + D-Pad cross layout for 2-5 player parties
+        locked = false,
+        scale = 1.0,
+        point = "LEFT",
+        relativePoint = "LEFT",
+        x = 36,
+        y = 40,
+    },
     characters = {},
 }
 
@@ -138,6 +147,7 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
         SafeInit("EatDrink", ns.InitEatDrink)
         SafeInit("FlightPaths", ns.InitFlightPaths)
         SafeInit("Cooldowns", ns.InitCooldowns)
+        SafeInit("PartyCross", ns.InitPartyCross)
         SafeInit("Radials", ns.InitRadials)
         SafeInit("Totems", ns.InitTotems)
         SafeInit("Camera", ns.InitCamera)
@@ -194,6 +204,27 @@ SlashCmdList["SKIEDUDE"] = function(msg)
             if ns.UpdateEatDrinkMacro then
                 ns.UpdateEatDrinkMacro(true, true)
             end
+        end
+    elseif cmd == "party" or cmd == "cross" then
+        local sub, arg = (rest or ""):match("^(%S*)%s*(.-)$")
+        sub = (sub or ""):lower()
+        if sub == "preview" or sub == "test" then
+            if ns.TogglePartyCrossPreview then ns.TogglePartyCrossPreview() end
+        elseif sub == "lock" then
+            ns.db.partyCross.locked = not ns.db.partyCross.locked
+            ns.Print("Cross Party Frames " .. (ns.db.partyCross.locked and "|cffff5555Locked|r" or "|cff55ff55Unlocked (drag any card to move)|r"))
+        elseif sub == "scale" and tonumber(arg) then
+            local sc = math.max(0.6, math.min(1.6, math.floor(tonumber(arg) * 10 + 0.5) / 10))
+            ns.db.partyCross.scale = sc
+            if ns.UpdatePartyCrossLayout then ns.UpdatePartyCrossLayout() end
+            ns.Print(string.format("Cross Party Frames scale set to |cffffff00%.0f%%|r", sc * 100))
+        elseif sub == "reset" then
+            if ns.ResetPartyCrossPosition then ns.ResetPartyCrossPosition() end
+            ns.Print("Cross Party Frames position reset.")
+        else
+            ns.db.partyCross.enabled = not ns.db.partyCross.enabled
+            ns.Print("Cross Party Frames " .. (ns.db.partyCross.enabled and "|cff55ff55Enabled|r" or "|cffff5555Disabled|r"))
+            if ns.UpdatePartyCrossLayout then ns.UpdatePartyCrossLayout() end
         end
     elseif cmd == "ammo" then
         ns.db.ammo.enabled = not ns.db.ammo.enabled
@@ -369,6 +400,7 @@ SlashCmdList["SKIEDUDE"] = function(msg)
         print("  |cffffff00/ski totems lock|r / |cffffff00reset|r - Lock/unlock or reset Totem HUD bar")
         print("  |cffffff00/ski lock|r - Lock/unlock the counter frame")
         print("  |cffffff00/ski reset|r - Reset counter position")
+        print("  |cffffff00/ski party [preview|lock|scale|reset]|r - Toggle or preview Cross Party Frames")
         print("  |cffffff00/ski food|r - Create/pick up global auto Eat & Drink macro (|cffffff00/ski food status|r / |cffffff00toggle|r)")
         print("  |cffffff00/ski ammo|r - Toggle the ammo counter on/off")
         print("  |cffffff00/ski bags|r - Toggle the free bag slots counter on/off")
@@ -948,16 +980,71 @@ local function BuildSettingsContents(panel, isStandalone)
         end
     end)
 
+    -- Left Column Bottom: Cross Party Frames (LB + D-Pad)
+    CreateOptionsHeader(panel, "Cross Party Frames (LB + D-Pad)", leftX, -442)
+
+    local partyScaleLabel
+    local function RefreshPartyScaleLabel()
+        if partyScaleLabel and ns.db and ns.db.partyCross then
+            local sc = tonumber(ns.db.partyCross.scale) or 1.0
+            partyScaleLabel:SetText(string.format("Party Cross Scale: |cffffff00%d%%|r", math.floor(sc * 100 + 0.5)))
+        end
+    end
+    table.insert(optionRefreshers, RefreshPartyScaleLabel)
+
+    CreateOptionsCheckbox(panel, navNodes, "Cross Party Frames", "Arranges Blizzard's built-in Raid-Style Party Frames into a D-Pad cross (Player above Top; Up=P1, Right=P2, Down=P3, Left=P4) with class colors, power bars, and dispellable debuffs. Move in Edit Mode.", leftX, -464,
+        function() return ns.db and ns.db.partyCross and ns.db.partyCross.enabled ~= false end,
+        function(v) ns.db.partyCross.enabled = v; if ns.UpdatePartyCrossLayout then ns.UpdatePartyCrossLayout() end end
+    )
+
+    partyScaleLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    partyScaleLabel:SetPoint("TOPLEFT", panel, "TOPLEFT", leftX + 6, -496)
+    RefreshPartyScaleLabel()
+
+    local partyScaleMinus = AddBtn(CreateFrame("Button", nil, panel, "UIPanelButtonTemplate"))
+    partyScaleMinus:SetSize(24, 20)
+    partyScaleMinus:SetPoint("LEFT", partyScaleLabel, "RIGHT", 10, 0)
+    partyScaleMinus:SetText("-")
+    partyScaleMinus:SetScript("OnClick", function()
+        local cur = tonumber(ns.db.partyCross.scale) or 1.0
+        ns.db.partyCross.scale = math.max(0.6, math.floor((cur - 0.1) * 10 + 0.5) / 10)
+        if ns.UpdatePartyCrossLayout then ns.UpdatePartyCrossLayout() end
+        RefreshOptionsPanel()
+    end)
+
+    local partyScalePlus = AddBtn(CreateFrame("Button", nil, panel, "UIPanelButtonTemplate"))
+    partyScalePlus:SetSize(24, 20)
+    partyScalePlus:SetPoint("LEFT", partyScaleMinus, "RIGHT", 4, 0)
+    partyScalePlus:SetText("+")
+    partyScalePlus:SetScript("OnClick", function()
+        local cur = tonumber(ns.db.partyCross.scale) or 1.0
+        ns.db.partyCross.scale = math.min(1.6, math.floor((cur + 0.1) * 10 + 0.5) / 10)
+        if ns.UpdatePartyCrossLayout then ns.UpdatePartyCrossLayout() end
+        RefreshOptionsPanel()
+    end)
+
+    -- Right Column Bottom: Party Cross Preview shortcut
+    local partyPreviewBtn = AddBtn(CreateFrame("Button", nil, panel, "UIPanelButtonTemplate"))
+    partyPreviewBtn:SetSize(166, 22)
+    partyPreviewBtn:SetPoint("TOPLEFT", panel, "TOPLEFT", rightX + 26, -464)
+    partyPreviewBtn:SetText("Preview Party Cross")
+    partyPreviewBtn:SetScript("OnClick", function()
+        if ns.TogglePartyCrossPreview then
+            ns.TogglePartyCrossPreview()
+            RefreshOptionsPanel()
+        end
+    end)
+
     -- Bottom Divider & Action Buttons
     local bottomDivider = panel:CreateTexture(nil, "ARTWORK")
     bottomDivider:SetHeight(1)
-    bottomDivider:SetPoint("TOPLEFT", panel, "TOPLEFT", leftX, -454)
+    bottomDivider:SetPoint("TOPLEFT", panel, "TOPLEFT", leftX, -522)
     bottomDivider:SetWidth(568)
     bottomDivider:SetColorTexture(0.55, 0.48, 0.26, 0.55)
 
     local reloadBtn = AddBtn(CreateFrame("Button", nil, panel, "UIPanelButtonTemplate"))
-    reloadBtn:SetSize(110, 28)
-    reloadBtn:SetPoint("TOPLEFT", panel, "TOPLEFT", leftX, -468)
+    reloadBtn:SetSize(110, 26)
+    reloadBtn:SetPoint("TOPLEFT", panel, "TOPLEFT", leftX, -534)
     reloadBtn:SetText("Reload UI")
     reloadBtn:SetScript("OnClick", function()
         ReloadUI()
@@ -1001,6 +1088,7 @@ local function BuildSettingsContents(panel, isStandalone)
         ns.db.totems.y = -190
         if ns.ResetTotemHUDPosition then ns.ResetTotemHUDPosition() end
         if ns.UpdateTotemHUD then ns.UpdateTotemHUD() end
+        if ns.ResetPartyCrossPosition then ns.ResetPartyCrossPosition() end
         ns.Print("HUD positions reset to center.")
     end)
 
@@ -1152,7 +1240,7 @@ function ns.InitOptions()
 
     -- 1. Standalone Controller-First Settings Window (opened from Main Menu -> "Skiedude Addon" or /ski options)
     local win = CreateFrame("Frame", "SCASettingsFrame", UIParent)
-    win:SetSize(600, 512)
+    win:SetSize(600, 574)
     win:SetPoint("CENTER", UIParent, "CENTER", 0, 16)
     win:SetFrameStrata("DIALOG")
     win:SetFrameLevel(80)
