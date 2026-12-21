@@ -17,6 +17,8 @@ Personal World of Warcraft: Forever addon featuring controller-first custom radi
   - Unlocks `cameraDistanceMaxZoomFactor` up to `4.0x` past the native `2.0x` UI slider cap.
 - **Cross Party Frames (`Main Menu -> Skiedude Addon` or `/ski party`)**
   - Toggleable layout that rearranges Blizzard's built-in **Raid-Style Party Frames** (`CompactPartyFrameMember1..5`) into a controller LB + D-Pad cross (Player above Top; `Up = Party 1`, `Right = Party 2`, `Down = Party 3`, `Left = Party 4`) with D-Pad direction badges — preserving native class colors, power bars, and combat-safe dispellable-only debuffs!
+- **Quest Tracker Sort by Level (`Main Menu -> Skiedude Addon` or `/ski quests`)**
+  - Automatically keeps Blizzard's default quest tracker sorted by quest level (lowest level on top, alphabetical tie-breaker) while preserving manual/auto watch types and your super-tracked quest.
 - **Global Auto Eat & Drink Macro (`/ski food`, `/ski eat`)**
   - Automatically creates and updates an account-wide macro (`SCAEatDrink`) with your best food & water (prioritizing conjured mage food/water first, then plain food/water, then buff food) so one press eats and drinks simultaneously on any character.
 - **HUD Counters (`/ski ammo`, `/ski bags`, `/ski lock`, `/ski reset`)**

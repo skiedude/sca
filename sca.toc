@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: |cff00ccffSkiedude Custom Addon|r
-## Notes: Controller radial menus, Shaman Call of the Elements totem wheel, extended zoom, ammo/bag counters, cooldowns, and flight path pins for WoW Forever.
+## Notes: Controller radial menus, Shaman Call of the Elements totem wheel, Cross Party Frames, Quest Tracker sorting, extended zoom, ammo/bag counters, cooldowns, and flight path pins for WoW Forever.
 ## Author: Skiedude
-## Version: 1.3.3
+## Version: 1.3.4
 ## SavedVariables: SCADB
 
 Data.lua
@@ -12,6 +12,7 @@ EatDrink.lua
 Cooldowns.lua
 FlightPaths.lua
 PartyFrames.lua
+QuestSort.lua
 Radial.lua
 RadialConfig.lua
 Totems.lua

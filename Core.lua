@@ -67,6 +67,9 @@ local defaults = {
         x = 36,
         y = 40,
     },
+    questSort = {
+        enabled = true,       -- auto-sort default quest tracker by quest level (lowest on top)
+    },
     characters = {},
 }
 
@@ -148,6 +151,7 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
         SafeInit("FlightPaths", ns.InitFlightPaths)
         SafeInit("Cooldowns", ns.InitCooldowns)
         SafeInit("PartyCross", ns.InitPartyCross)
+        SafeInit("QuestSort", ns.InitQuestSort)
         SafeInit("Radials", ns.InitRadials)
         SafeInit("Totems", ns.InitTotems)
         SafeInit("Camera", ns.InitCamera)
@@ -225,6 +229,25 @@ SlashCmdList["SKIEDUDE"] = function(msg)
             ns.db.partyCross.enabled = not ns.db.partyCross.enabled
             ns.Print("Cross Party Frames " .. (ns.db.partyCross.enabled and "|cff55ff55Enabled|r" or "|cffff5555Disabled|r"))
             if ns.UpdatePartyCrossLayout then ns.UpdatePartyCrossLayout() end
+        end
+    elseif cmd == "quest" or cmd == "quests" or cmd == "questsort" then
+        local sub = (rest or ""):match("^(%S*)")
+        sub = (sub or ""):lower()
+        if sub == "now" or sub == "sort" then
+            if ns.SortQuestTracker then
+                ns.SortQuestTracker(true)
+                ns.Print("Sorted quest tracker by level (lowest on top).")
+            end
+        elseif sub == "debug" or sub == "status" then
+            if ns.PrintQuestSortDebug then
+                ns.PrintQuestSortDebug()
+            end
+        else
+            ns.db.questSort.enabled = not ns.db.questSort.enabled
+            ns.Print("Quest Tracker Sort by Level " .. (ns.db.questSort.enabled and "|cff55ff55Enabled|r" or "|cffff5555Disabled|r"))
+            if ns.SortQuestTracker then
+                ns.SortQuestTracker(true)
+            end
         end
     elseif cmd == "ammo" then
         ns.db.ammo.enabled = not ns.db.ammo.enabled
@@ -401,6 +424,7 @@ SlashCmdList["SKIEDUDE"] = function(msg)
         print("  |cffffff00/ski lock|r - Lock/unlock the counter frame")
         print("  |cffffff00/ski reset|r - Reset counter position")
         print("  |cffffff00/ski party [preview|lock|scale|reset]|r - Toggle or preview Cross Party Frames")
+        print("  |cffffff00/ski quests [now]|r - Toggle auto-sorting quest tracker by level (lowest on top)")
         print("  |cffffff00/ski food|r - Create/pick up global auto Eat & Drink macro (|cffffff00/ski food status|r / |cffffff00toggle|r)")
         print("  |cffffff00/ski ammo|r - Toggle the ammo counter on/off")
         print("  |cffffff00/ski bags|r - Toggle the free bag slots counter on/off")
@@ -1023,7 +1047,7 @@ local function BuildSettingsContents(panel, isStandalone)
         RefreshOptionsPanel()
     end)
 
-    -- Right Column Bottom: Party Cross Preview shortcut
+    -- Right Column Bottom: Party Cross Preview & Quest Tracker Sort
     local partyPreviewBtn = AddBtn(CreateFrame("Button", nil, panel, "UIPanelButtonTemplate"))
     partyPreviewBtn:SetSize(166, 22)
     partyPreviewBtn:SetPoint("TOPLEFT", panel, "TOPLEFT", rightX + 26, -464)
@@ -1034,6 +1058,16 @@ local function BuildSettingsContents(panel, isStandalone)
             RefreshOptionsPanel()
         end
     end)
+
+    CreateOptionsCheckbox(panel, navNodes, "Sort Quest Tracker by Level", "Sorts only the right-side tracked quest sidebar by quest level (lowest level on top, alphabetical tie-breaker). Does not change your Quest Log or Map.", rightX, -492,
+        function() return ns.db and ns.db.questSort and ns.db.questSort.enabled ~= false end,
+        function(v)
+            ns.db.questSort.enabled = v
+            if ns.SortQuestTracker then
+                ns.SortQuestTracker(true)
+            end
+        end
+    )
 
     -- Bottom Divider & Action Buttons
     local bottomDivider = panel:CreateTexture(nil, "ARTWORK")
