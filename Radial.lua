@@ -703,6 +703,92 @@ function ns.CountRadialSlots(radial)
     return n
 end
 
+local function NowEpoch()
+    if GetServerTime then
+        local ok, t = pcall(GetServerTime)
+        if ok and type(t) == "number" and t > 0 then
+            return math.floor(t)
+        end
+    end
+    if time then
+        local ok, t = pcall(time)
+        if ok and type(t) == "number" and t > 0 then
+            return math.floor(t)
+        end
+    end
+    return 1
+end
+
+function ns.MarkRadialModified(radial)
+    if not radial then return end
+    local now = NowEpoch()
+    local prev = tonumber(radial.updatedAt) or 0
+    radial.updatedAt = (now > prev) and now or (prev + 1)
+end
+
+local pendingMacroDeletions = {}
+local isWritingRadialMacro = false
+local ignoreMacroEventsUntil = 0
+
+local function FindRadialMacroIndex(radialID, macroName)
+    if not (GetNumMacros and GetMacroInfo) then
+        if macroName and GetMacroIndexByName then
+            return GetMacroIndexByName(macroName) or 0
+        end
+        return 0
+    end
+
+    local numGlobal, numChar = GetNumMacros()
+    local wantName = macroName or ("SCARad" .. tostring(radialID))
+    local suffix = "RadialTrigger" .. tostring(radialID)
+
+    local function ScanRange(startIdx, endIdx)
+        local byTrigger = 0
+        for idx = startIdx, endIdx do
+            local mName, _, mBody = GetMacroInfo(idx)
+            if mName == wantName then
+                return idx
+            end
+            if byTrigger == 0 and type(mBody) == "string" and mBody:find(suffix .. " ", 1, true) then
+                byTrigger = idx
+            end
+        end
+        return byTrigger
+    end
+
+    -- Prefer character-specific macros (121..138) so alts never collide
+    local idx = ScanRange(121, 120 + (numChar or 0))
+    if idx > 0 then return idx end
+    return ScanRange(1, numGlobal or 0)
+end
+
+local function DeleteRadialMacroByID(id, macroName)
+    if not id then return false end
+    if InCombatLockdown and InCombatLockdown() then
+        pendingMacroDeletions[id] = macroName or ("SCARad" .. tostring(id))
+        return false
+    end
+    pendingMacroDeletions[id] = nil
+    if not DeleteMacro then return false end
+
+    local idx = FindRadialMacroIndex(id, macroName)
+    if idx and idx > 0 then
+        isWritingRadialMacro = true
+        pcall(DeleteMacro, idx)
+        isWritingRadialMacro = false
+        ignoreMacroEventsUntil = ((GetTime and GetTime()) or 0) + 0.3
+        return true
+    end
+    return false
+end
+
+local function FlushPendingMacroDeletions()
+    if InCombatLockdown and InCombatLockdown() then return end
+    for id, mName in pairs(pendingMacroDeletions) do
+        DeleteRadialMacroByID(id, mName)
+    end
+end
+
 function ns.CreateNewRadial(name)
     local list = ns.GetRadialsList()
     if #list >= MAX_RADIALS then
@@ -730,7 +816,9 @@ function ns.CreateNewRadial(name)
         binding = nil,
         macroName = "SCARad" .. nextID,
         slots = {},
+        updatedAt = NowEpoch(),
     }
+    pendingMacroDeletions[nextID] = nil
     table.insert(list, radial)
     ns.SyncAllRadials()
     return radial
@@ -740,7 +828,9 @@ function ns.DeleteRadial(id)
     local list = ns.GetRadialsList()
     for i, r in ipairs(list) do
         if r.id == id then
+            local mName = ns.GetRadialMacroName(r)
             table.remove(list, i)
+            DeleteRadialMacroByID(id, mName)
             ns.SyncAllRadials()
             return true
         end
@@ -916,6 +1006,7 @@ function ns.LoadClassRadialPresets(overwrite, silent)
             if existing then
                 if overwrite then
                     existing.slots = ClonePresetSlots(preset.slots)
+                    ns.MarkRadialModified(existing)
                     updated = updated + 1
                     table.insert(changedRadials, existing)
                 else
@@ -941,7 +1032,9 @@ function ns.LoadClassRadialPresets(overwrite, silent)
                             binding = nil,
                             macroName = "SCARad" .. nextID,
                             slots = ClonePresetSlots(preset.slots),
+                            updatedAt = NowEpoch(),
                         }
+                        pendingMacroDeletions[nextID] = nil
                         table.insert(list, newRadial)
                         byName[key] = newRadial
                         added = added + 1
@@ -975,6 +1068,393 @@ function ns.LoadClassRadialPresets(overwrite, silent)
 end
 
 ------------------------------------------------------------------------
+-- Two-Way Macro Comment Sync (Server-Synced Across Machines!)
+------------------------------------------------------------------------
+
+local MACRO_MAX_BYTES = 255
+
+local function SanitizeMacroToken(str)
+    str = tostring(str or "")
+    str = str:gsub("[\r\n]", " "):gsub(",", " "):match("^%s*(.-)%s*$") or ""
+    return str
+end
+
+local function SanitizeMacroHeaderName(str)
+    str = tostring(str or "")
+    str = str:gsub("[\r\n]", " "):match("^%s*(.-)%s*$") or ""
+    return str
+end
+
+local function EncodeSlotToken(entry)
+    if type(entry) ~= "table" then return "-" end
+    local kind = entry.kind or "spell"
+    local numID = tonumber(entry.id)
+
+    if kind == "spell" then
+        if numID and numID > 0 then
+            return "s" .. tostring(math.floor(numID))
+        end
+        local nm = SanitizeMacroToken(entry.name)
+        return (nm ~= "") and ("sn" .. nm) or "-"
+    elseif kind == "item" then
+        if numID and numID > 0 then
+            return "i" .. tostring(math.floor(numID))
+        end
+        local nm = SanitizeMacroToken(entry.name)
+        return (nm ~= "") and ("in" .. nm) or "-"
+    elseif kind == "toy" then
+        if numID and numID > 0 then
+            return "t" .. tostring(math.floor(numID))
+        end
+        local nm = SanitizeMacroToken(entry.name)
+        return (nm ~= "") and ("tn" .. nm) or "-"
+    elseif kind == "macro" then
+        local nm = SanitizeMacroToken(entry.id or entry.name)
+        return (nm ~= "") and ("m" .. nm) or "-"
+    end
+    return "-"
+end
+
+local function ResolveDecodedEntry(kind, id, name)
+    local entry = {
+        kind = kind or "spell",
+        id = id,
+        name = name or "",
+        icon = DEFAULT_ICON,
+    }
+    local resolved = ns.RadialResolveEntry(entry)
+    if resolved then
+        if (entry.name == "" or entry.name == nil) and resolved.name and resolved.name ~= "" then
+            entry.name = resolved.name
+        end
+        entry.icon = resolved.icon or DEFAULT_ICON
+    end
+    if kind == "spell" and not entry.id and entry.name ~= "" then
+        local sName, sIcon, sID = ns.RadialGetSpellInfo(entry.name)
+        if sName then entry.name = sName end
+        if sIcon then entry.icon = sIcon end
+        if sID then entry.id = sID end
+    elseif (kind == "item" or kind == "toy") then
+        if not entry.id and entry.name ~= "" then
+            local iName, iIcon, iID = ns.RadialGetItemInfo(entry.name)
+            if iName then entry.name = iName end
+            if iIcon then entry.icon = iIcon end
+            if iID then entry.id = iID end
+        elseif type(entry.id) == "number" and entry.name == "" and C_Item and C_Item.RequestLoadItemDataByID then
+            pcall(C_Item.RequestLoadItemDataByID, entry.id)
+        end
+    end
+    return entry
+end
+
+local function DecodeSlotToken(rawTok)
+    local tok = tostring(rawTok or ""):match("^%s*(.-)%s*$") or ""
+    if tok == "" or tok == "-" or tok:lower() == "empty" or tok:lower() == "none" then
+        return nil
+    end
+
+    local idStr = tok:match("^s(%d+)$")
+    if idStr then
+        return ResolveDecodedEntry("spell", tonumber(idStr), "")
+    end
+    idStr = tok:match("^i(%d+)$")
+    if idStr then
+        return ResolveDecodedEntry("item", tonumber(idStr), "")
+    end
+    idStr = tok:match("^t(%d+)$")
+    if idStr then
+        return ResolveDecodedEntry("toy", tonumber(idStr), "")
+    end
+
+    local nameStr = tok:match("^sn(.+)$")
+    if nameStr then
+        return ResolveDecodedEntry("spell", nil, nameStr)
+    end
+    nameStr = tok:match("^in(.+)$")
+    if nameStr then
+        return ResolveDecodedEntry("item", nil, nameStr)
+    end
+    nameStr = tok:match("^tn(.+)$")
+    if nameStr then
+        return ResolveDecodedEntry("toy", nil, nameStr)
+    end
+    nameStr = tok:match("^m(.+)$")
+    if nameStr then
+        return ResolveDecodedEntry("macro", nameStr, nameStr)
+    end
+
+    -- Fallback: bare spell/item/macro name
+    local sName, sIcon, sID = ns.RadialGetSpellInfo(tok)
+    if sName or sID then
+        return { kind = "spell", id = sID, name = sName or tok, icon = sIcon or DEFAULT_ICON }
+    end
+    local iName, iIcon, iID = ns.RadialGetItemInfo(tok)
+    if iName or iID then
+        return { kind = "item", id = iID, name = iName or tok, icon = iIcon or DEFAULT_ICON }
+    end
+    if GetMacroInfo then
+        local mName, mIcon = GetMacroInfo(tok)
+        if mName then
+            return { kind = "macro", id = mName, name = mName, icon = mIcon or DEFAULT_ICON }
+        end
+    end
+    return { kind = "spell", id = nil, name = tok, icon = DEFAULT_ICON }
+end
+
+local function SerializeRadialSlotString(radial)
+    local tokens = {}
+    for idx = 0, OUTER_SLOTS do
+        tokens[idx + 1] = EncodeSlotToken(radial and radial.slots and radial.slots[idx] or nil)
+    end
+    return table.concat(tokens, ",")
+end
+
+local function BuildRadialMacroBody(radial, tooltipTarget)
+    local rev = tonumber(radial.updatedAt) or 0
+    if rev <= 0 then
+        rev = NowEpoch()
+        radial.updatedAt = rev
+    end
+    local cleanName = SanitizeMacroHeaderName(radial.name or ("Radial " .. tostring(radial.id)))
+    local slotLine = "#S:" .. SerializeRadialSlotString(radial)
+    local clickLine = string.format("/click SCARadialTrigger%d macro 1", radial.id)
+
+    local function Assemble(tip, nm)
+        local headerLine = string.format("#SCA1:%d:%s", rev, nm)
+        return string.format("#showtooltip%s\n%s\n%s\n%s", tip, clickLine, headerLine, slotLine)
+    end
+
+    local body = Assemble(tooltipTarget or "", cleanName)
+    if #body > MACRO_MAX_BYTES then
+        -- Drop tooltip spell name first (icon is already set via EditMacro iconArg)
+        body = Assemble("", cleanName)
+    end
+    if #body > MACRO_MAX_BYTES then
+        -- Trim display name if macro-name slots made #S: unusually long
+        local overhead = #Assemble("", "")
+        local allowedName = math.max(0, MACRO_MAX_BYTES - overhead)
+        body = Assemble("", cleanName:sub(1, allowedName))
+    end
+    return body
+end
+
+function ns.ParseRadialMacroBody(body, fallbackID, fallbackName)
+    if type(body) ~= "string" or body == "" then return nil end
+
+    local radialID = tonumber(body:match("SCARadialTrigger(%d+)")) or tonumber(fallbackID)
+    if not radialID or radialID < 1 or radialID > MAX_RADIALS then
+        return nil
+    end
+
+    local rev, headerName, compactSlots = nil, nil, nil
+    local manualComments = {}
+
+    for rawLine in (body .. "\n"):gmatch("([^\r\n]*)\r?\n") do
+        local line = rawLine:match("^%s*(.-)%s*$") or ""
+        if line:sub(1, 1) == "#" then
+            local lower = line:lower()
+            if lower:sub(1, 5) == "#sca1" then
+                local rStr, nm = line:match("^#[Ss][Cc][Aa]1:(%d+):(.*)$")
+                if rStr then
+                    rev = tonumber(rStr) or 0
+                    headerName = SanitizeMacroHeaderName(nm)
+                end
+            elseif line:sub(1, 3) == "#S:" or line:sub(1, 3) == "#s:" then
+                compactSlots = line:sub(4)
+            elseif not lower:match("^#show") then
+                local commentText = line:sub(2):match("^%s*(.-)%s*$") or ""
+                if commentText ~= "" then
+                    table.insert(manualComments, commentText)
+                end
+            end
+        end
+    end
+
+    -- Format 1: Compact machine-synced #SCA1:<rev>:<name> + #S:<0..8>
+    if compactSlots then
+        local slots = {}
+        local slotIdx = 0
+        for tok in (compactSlots .. ","):gmatch("([^,]*),") do
+            if slotIdx <= OUTER_SLOTS then
+                slots[slotIdx] = DecodeSlotToken(tok)
+            end
+            slotIdx = slotIdx + 1
+        end
+        return {
+            id = radialID,
+            rev = rev or 0,
+            name = (headerName and headerName ~= "") and headerName or (fallbackName or ("Radial " .. radialID)),
+            slots = slots,
+            isCompact = true,
+        }
+    end
+
+    -- Format 2: Hand-written multiline "# Spell Name" / "# empty" comments (starting at slot 1 = Top)
+    if #manualComments > 0 then
+        local slots = {}
+        for i = 1, math.min(#manualComments, OUTER_SLOTS) do
+            slots[i] = DecodeSlotToken(manualComments[i])
+        end
+        return {
+            id = radialID,
+            rev = rev or 0,
+            name = (headerName and headerName ~= "") and headerName or (fallbackName or ("Radial " .. radialID)),
+            slots = slots,
+            isManual = true,
+        }
+    end
+
+    return nil
+end
+
+local function RadialDataMatchesParsed(radial, parsed)
+    if not radial or not parsed then return false end
+    if SanitizeMacroHeaderName(radial.name or "") ~= SanitizeMacroHeaderName(parsed.name or "") then
+        return false
+    end
+    for idx = 0, OUTER_SLOTS do
+        local a = EncodeSlotToken(radial.slots and radial.slots[idx] or nil)
+        local b = EncodeSlotToken(parsed.slots and parsed.slots[idx] or nil)
+        if a ~= b then
+            return false
+        end
+    end
+    return true
+end
+
+function ns.SyncRadialsFromMacros(silent)
+    if not (GetNumMacros and GetMacroInfo) then
+        return 0, 0, 0
+    end
+
+    local numGlobal, numChar = GetNumMacros()
+    numGlobal = numGlobal or 0
+    numChar = numChar or 0
+
+    -- Scan character-specific macros (121..138) so alts on the same account never collide.
+    -- Also keep track of general macros (1..120) ONLY for radial IDs already owned locally
+    -- (in case a character overflowed the 18 per-char macro limit).
+    local list = ns.GetRadialsList()
+    local localByID = {}
+    for _, r in ipairs(list) do
+        localByID[r.id] = r
+    end
+
+    local foundByID = {}
+    local function ScanMacroIndex(idx, isCharSlot)
+        local mName, _, mBody = GetMacroInfo(idx)
+        if type(mBody) ~= "string" then return end
+        local trigID = tonumber(mBody:match("SCARadialTrigger(%d+)"))
+        local nameID = (type(mName) == "string") and tonumber(mName:match("^SCARad(%d+)$")) or nil
+        local id = trigID or nameID
+        if not id or id < 1 or id > MAX_RADIALS then return end
+        if foundByID[id] then return end
+        -- Only pull from general macros if this character already owns that radial ID locally
+        if not isCharSlot and not localByID[id] then return end
+
+        local parsed = ns.ParseRadialMacroBody(mBody, id, mName)
+        foundByID[id] = {
+            idx = idx,
+            name = mName,
+            parsed = parsed,
+            hasMacro = true,
+        }
+    end
+
+    for idx = 121, 120 + numChar do
+        ScanMacroIndex(idx, true)
+    end
+    for idx = 1, numGlobal do
+        ScanMacroIndex(idx, false)
+    end
+
+    local imported, updated, deleted = 0, 0, 0
+    local deletedNames = {}
+
+    -- 1. Import newly created radials & pull newer edits from macros
+    for id = 1, MAX_RADIALS do
+        local info = foundByID[id]
+        local parsed = info and info.parsed or nil
+        if parsed then
+            local existing = localByID[id]
+            if not existing then
+                local newRadial = {
+                    id = id,
+                    name = parsed.name,
+                    binding = nil,
+                    macroName = "SCARad" .. tostring(id),
+                    slots = parsed.slots,
+                    updatedAt = (parsed.rev and parsed.rev > 0) and parsed.rev or NowEpoch(),
+                    syncedToMacro = true,
+                }
+                table.insert(list, newRadial)
+                localByID[id] = newRadial
+                imported = imported + 1
+            else
+                local localRev = tonumber(existing.updatedAt) or 0
+                local macroRev = tonumber(parsed.rev) or 0
+                local shouldPull = false
+                if parsed.isManual then
+                    shouldPull = not RadialDataMatchesParsed(existing, parsed)
+                elseif macroRev > localRev then
+                    shouldPull = true
+                elseif macroRev == localRev and not existing.syncedToMacro and not RadialDataMatchesParsed(existing, parsed) then
+                    shouldPull = true
+                end
+
+                if shouldPull then
+                    existing.name = parsed.name
+                    existing.slots = parsed.slots
+                    existing.macroName = "SCARad" .. tostring(id)
+                    existing.updatedAt = (macroRev > 0) and macroRev or NowEpoch()
+                    existing.syncedToMacro = true
+                    updated = updated + 1
+                elseif macroRev == localRev and RadialDataMatchesParsed(existing, parsed) then
+                    existing.syncedToMacro = true
+                end
+            end
+        end
+    end
+
+    -- 2. Sync deletions: if a radial was previously synced to a macro (syncedToMacro == true)
+    --    and its SCARad<id> macro no longer exists on this character, remove it locally too.
+    --    Guard: require synchronizeMacros ~= "0" and macros actually loaded (at least 1 macro total,
+    --    or this character already had macro sync active on a previous login after entering world).
+    local syncCVar = SafeGetCVar and SafeGetCVar("synchronizeMacros") or nil
+    local macrosLoaded = (numGlobal + numChar) > 0
+    if syncCVar ~= "0" and macrosLoaded then
+        for i = #list, 1, -1 do
+            local r = list[i]
+            if r.syncedToMacro and not foundByID[r.id] then
+                table.insert(deletedNames, r.name or ("Radial " .. tostring(r.id)))
+                table.remove(list, i)
+                deleted = deleted + 1
+            end
+        end
+    end
+
+    -- Keep radials sorted cleanly by ID
+    if imported > 0 or deleted > 0 then
+        table.sort(list, function(a, b) return (a.id or 0) < (b.id or 0) end)
+    end
+
+    if (imported > 0 or updated > 0 or deleted > 0) then
+        if not silent then
+            local parts = {}
+            if imported > 0 then table.insert(parts, "|cff55ff55" .. imported .. " imported|r") end
+            if updated > 0 then table.insert(parts, "|cffffff00" .. updated .. " updated|r") end
+            if deleted > 0 then table.insert(parts, "|cffff8888" .. deleted .. " removed|r (" .. table.concat(deletedNames, ", ") .. ")") end
+            ns.Print("Synced radials from macros: " .. table.concat(parts, ", ") .. ".")
+        end
+        if ns.RefreshRadialConfigUI then
+            ns.RefreshRadialConfigUI()
+        end
+    end
+
+    return imported, updated, deleted
+end
+
+------------------------------------------------------------------------
 -- Macro Generation (Drag onto Normal Controller Action Bars!)
 ------------------------------------------------------------------------
 
@@ -986,7 +1466,9 @@ end
 function ns.CreateOrUpdateRadialMacro(radial, pickupToCursor)
     if not radial then return false end
     if InCombatLockdown() then
-        ns.Print("Cannot create or pick up macros while in combat.")
+        if pickupToCursor then
+            ns.Print("Cannot create or pick up macros while in combat.")
+        end
         return false
     end
 
@@ -1001,30 +1483,19 @@ function ns.CreateOrUpdateRadialMacro(radial, pickupToCursor)
     -- Clicking the secure trigger with button="macro" works cleanly as fallback AND
     -- our action-bar scanner recognizes "SCARadialTrigger<id>" to attach the yellow triangle
     -- and auto-upgrade the slot's controller combo to Hold -> Aim Right Stick -> Release!
-    local body = string.format("#showtooltip%s\n/click SCARadialTrigger%d macro 1", tooltipTarget, radial.id)
+    -- Comment lines (#SCA1 & #S) store the radial definition right inside the server-synced macro.
+    local body = BuildRadialMacroBody(radial, tooltipTarget)
 
-    local existingIdx = GetMacroIndexByName and GetMacroIndexByName(macroName) or 0
-    -- Also find any legacy radial macro for this ID by its trigger click line and rename it in place
-    -- so existing action bar placements stay intact!
-    if (not existingIdx or existingIdx == 0) and GetNumMacros and GetMacroInfo then
-        local numGlobal, numChar = GetNumMacros()
-        local suffix = "RadialTrigger" .. tostring(radial.id)
-        local function FindLegacyInRange(startIdx, endIdx)
-            for idx = startIdx, endIdx do
-                local _, _, mBody = GetMacroInfo(idx)
-                if type(mBody) == "string" and mBody:find(suffix .. " ", 1, true) then
-                    return idx
-                end
-            end
-            return 0
-        end
-        existingIdx = FindLegacyInRange(121, 120 + (numChar or 0))
-        if existingIdx == 0 then
-            existingIdx = FindLegacyInRange(1, numGlobal or 0)
-        end
-    end
+    local existingIdx = FindRadialMacroIndex(radial.id, macroName)
     if existingIdx and existingIdx > 0 then
-        EditMacro(existingIdx, macroName, iconArg, body)
+        local curName, curIcon, curBody = GetMacroInfo(existingIdx)
+        if curName ~= macroName or curBody ~= body or (type(iconArg) == "number" and curIcon ~= iconArg) then
+            isWritingRadialMacro = true
+            EditMacro(existingIdx, macroName, iconArg, body)
+            isWritingRadialMacro = false
+            ignoreMacroEventsUntil = ((GetTime and GetTime()) or 0) + 0.3
+        end
+        radial.syncedToMacro = true
     else
         local numGlobal, numChar = GetNumMacros()
         local perChar = true
@@ -1036,11 +1507,15 @@ function ns.CreateOrUpdateRadialMacro(radial, pickupToCursor)
                 return false
             end
         end
+        isWritingRadialMacro = true
         local ok, idxOrErr = pcall(CreateMacro, macroName, iconArg, body, perChar)
+        isWritingRadialMacro = false
+        ignoreMacroEventsUntil = ((GetTime and GetTime()) or 0) + 0.3
         if not ok or not idxOrErr then
             ns.Print("Failed to create macro '" .. macroName .. "': " .. tostring(idxOrErr))
             return false
         end
+        radial.syncedToMacro = true
     end
 
     if pickupToCursor and PickupMacro then
@@ -2332,11 +2807,12 @@ function ns.SyncAllRadials()
     end
 
     local list = ns.GetRadialsList()
+    FlushPendingMacroDeletions()
     for _, radial in ipairs(list) do
         radial.binding = nil
         ConfigureRadialAttributes(radial)
 
-        -- Keep existing macro icon/tooltip fresh, and rename/create SCARad<id> automatically
+        -- Keep existing macro icon/tooltip/sync-comments fresh, and rename/create SCARad<id> automatically
         radial.macroName = "SCARad" .. tostring(radial.id)
         ns.CreateOrUpdateRadialMacro(radial, false)
     end
@@ -2604,8 +3080,11 @@ function ns.InitRadials()
         end
     end
 
-    -- Auto-load committed class presets on fresh characters (e.g. first login on Steam Deck via WoWDeck)
+    -- 1. First import any radials / edits / deletions synced via server-side SCARad* macros!
     ns.charDB = ns.charDB or ns.GetCharDB()
+    ns.SyncRadialsFromMacros(false)
+
+    -- 2. Only auto-load committed class presets if neither local radials nor synced macros exist
     if not ns.charDB.presetsInitialized then
         local existing = ns.GetRadialsList()
         if #existing == 0 then
@@ -2623,10 +3102,12 @@ function ns.InitRadials()
     ev:RegisterEvent("ACTIONBAR_PAGE_CHANGED")
     ev:RegisterEvent("UPDATE_BONUS_ACTIONBAR")
     ev:RegisterEvent("UPDATE_BINDINGS")
+    ev:RegisterEvent("UPDATE_MACROS")
     ev:RegisterEvent("SPELLS_CHANGED")
     ev:RegisterEvent("PLAYER_ENTERING_WORLD")
 
     local scanQueued = false
+    local macroSyncQueued = false
     local function QueueScan()
         if scanQueued then return end
         scanQueued = true
@@ -2641,15 +3122,39 @@ function ns.InitRadials()
         end
     end
 
+    local function QueueMacroImport()
+        if macroSyncQueued or isWritingRadialMacro then return end
+        if ((GetTime and GetTime()) or 0) < ignoreMacroEventsUntil then return end
+        macroSyncQueued = true
+        if C_Timer and C_Timer.After then
+            C_Timer.After(0.25, function()
+                macroSyncQueued = false
+                if isWritingRadialMacro or InCombatLockdown() then return end
+                local imp, upd, del = ns.SyncRadialsFromMacros(false)
+                if imp > 0 or upd > 0 or del > 0 then
+                    ns.SyncAllRadials()
+                end
+            end)
+        else
+            macroSyncQueued = false
+        end
+    end
+
     ev:SetScript("OnEvent", function(_, event)
         if event == "PLAYER_REGEN_ENABLED" then
             RestoreAxisButtonsAfterWheel()
+            FlushPendingMacroDeletions()
             if pendingCombatSync then
                 ns.SyncAllRadials()
             else
                 QueueScan()
             end
-        elseif event == "SPELLS_CHANGED" or event == "PLAYER_ENTERING_WORLD" then
+        elseif event == "UPDATE_MACROS" then
+            QueueMacroImport()
+        elseif event == "PLAYER_ENTERING_WORLD" then
+            ns.SyncRadialsFromMacros(false)
+            ns.SyncAllRadials()
+        elseif event == "SPELLS_CHANGED" then
             ns.SyncAllRadials()
         else
             QueueScan()

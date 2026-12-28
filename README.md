@@ -28,14 +28,13 @@ Personal World of Warcraft: Forever addon featuring controller-first custom radi
 - **World Map Flight Paths & Zone Levels (`/ski fp [all]`, `/ski levels`)**
   - Displays undiscovered (or all) flight path pins and level-colored zone ranges on the World Map.
 
-## Syncing Radial Presets Across Devices (Desktop -> Steam Deck)
+## Syncing Radials Across Devices (Desktop <-> Steam Deck)
 
-1. Build or tweak your custom radials in-game on your computer (`/ski radial`).
-2. Click **Export Lua** in the editor (or run `/ski radial export`) and press `Ctrl+C` (Shift-click **Export Lua** or run `/ski radial export one` to export just the selected radial).
-3. Paste the exported `ns.RadialPresets.<CLASS>` block into `Data.lua`, bump `## Version` in `sca.toc`, commit, tag (`git tag vX.Y.Z`), and push to GitHub.
-4. Update via **WoWDeck** on your Steam Deck:
-   - Fresh characters automatically load your committed class presets on login.
-   - Existing characters can click **Load Presets** (or `/ski radial presets`) to pull in newly added presets without overwriting local Steam Deck edits (Shift-click **Load Presets** or run `/ski radial presets overwrite` to overwrite matching names).
+- **Automatic Two-Way Macro Sync (Zero Setup):**
+  - Every custom radial stores its name, timestamp, and all 9 slots inside comment lines (`#SCA1:...` and `#S:...`) right inside its own character macro (`SCARad1`, `SCARad2`, etc.), which WoW syncs server-side automatically across machines.
+  - Creating, editing, renaming, or deleting a radial on one machine automatically syncs to your other machine on login (and even live if you edit a `SCARad*` macro by hand using `# Spell Name` / `# empty` lines).
+- **Optional Git Presets (`Data.lua`):**
+  - You can still click **Export Lua** (`/ski radial export`) and **Load Presets** (`/ski radial presets`) in the editor if you want default starting presets for brand-new alts.
 
 ## Installing on Steam Deck with WoWDeck
 

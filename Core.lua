@@ -392,8 +392,9 @@ SlashCmdList["SKIEDUDE"] = function(msg)
             ns.radialTrace = not ns.radialTrace
             ns.Print("Radial cast trace " .. (ns.radialTrace and "|cff55ff55ON|r" or "|cffff5555OFF|r"))
         elseif sub == "rescan" or sub == "sync" then
+            if ns.SyncRadialsFromMacros then ns.SyncRadialsFromMacros(false) end
             if ns.SyncAllRadials then ns.SyncAllRadials() end
-            ns.Print("Rescanned controller radials and action bars.")
+            ns.Print("Synced controller radials with macros and rescanned action bars.")
         elseif sub == "toggle" then
             ns.db.radials.enabled = not ns.db.radials.enabled
             ns.Print("Custom radials " .. (ns.db.radials.enabled and "|cff55ff55Enabled|r" or "|cffff5555Disabled|r"))

@@ -262,6 +262,194 @@ local function CollectKnownSpells()
     return results
 end
 
+local function SafeGetItemSpell(itemID)
+    if not itemID then return nil end
+    if C_Item and C_Item.GetItemSpell then
+        local ok, spellName = pcall(C_Item.GetItemSpell, itemID)
+        if ok and spellName and spellName ~= "" then
+            return spellName
+        end
+    elseif GetItemSpell then
+        local ok, spellName = pcall(GetItemSpell, itemID)
+        if ok and spellName and spellName ~= "" then
+            return spellName
+        end
+    end
+    return nil
+end
+
+local function SafeGetItemClassAndEquip(itemID)
+    if not itemID then return nil, nil, nil, nil end
+    if C_Item and C_Item.GetItemInfoInstant then
+        local ok, _, _, _, equipLoc, icon, classID, subClassID = pcall(C_Item.GetItemInfoInstant, itemID)
+        if ok then
+            return equipLoc, icon, classID, subClassID
+        end
+    elseif GetItemInfoInstant then
+        local ok, _, _, _, equipLoc, icon, classID, subClassID = pcall(GetItemInfoInstant, itemID)
+        if ok then
+            return equipLoc, icon, classID, subClassID
+        end
+    end
+    return nil, nil, nil, nil
+end
+
+local function SafeGetBagNumSlots(bag)
+    if C_Container and C_Container.GetContainerNumSlots then
+        return C_Container.GetContainerNumSlots(bag) or 0
+    elseif GetContainerNumSlots then
+        return GetContainerNumSlots(bag) or 0
+    end
+    return 0
+end
+
+local function SafeGetBagSlotItemID(bag, slot)
+    if C_Container and C_Container.GetContainerItemInfo then
+        local info = C_Container.GetContainerItemInfo(bag, slot)
+        if info and info.itemID then
+            return info.itemID, info.stackCount or 1, info.iconFileID
+        end
+        return nil
+    elseif GetContainerItemID then
+        local id = GetContainerItemID(bag, slot)
+        if id then
+            local tex, count = nil, 1
+            if GetContainerItemInfo then
+                tex, count = GetContainerItemInfo(bag, slot)
+            end
+            return id, count or 1, tex
+        end
+    end
+    return nil
+end
+
+local function CollectUsableItems()
+    local results = {}
+    local byID = {}
+
+    local function AddItem(itemID, priority, tag, count, hintIcon)
+        if not itemID or itemID <= 0 then return end
+        local existing = byID[itemID]
+        if existing then
+            existing.count = (existing.count or 0) + (count or 0)
+            if priority < existing.priority then
+                existing.priority = priority
+                existing.tag = tag
+            end
+            return
+        end
+
+        local name, icon = ns.RadialGetItemInfo(itemID)
+        local equipLoc, instantIcon = SafeGetItemClassAndEquip(itemID)
+        icon = icon or hintIcon or instantIcon or DEFAULT_ICON
+        if not name or name == "" then
+            name = "Item #" .. tostring(itemID)
+        end
+
+        local entry = {
+            kind = "item",
+            id = itemID,
+            name = name,
+            icon = icon,
+            priority = priority,
+            tag = tag or "",
+            subText = tag or (equipLoc or ""),
+            count = count or 0,
+        }
+        byID[itemID] = entry
+        table.insert(results, entry)
+    end
+
+    -- 1. Equipped Trinkets (slots 13 & 14) and any other equipped gear with an on-use effect
+    if GetInventoryItemID then
+        for invSlot = 1, 19 do
+            local itemID = GetInventoryItemID("player", invSlot)
+            if itemID and itemID > 0 then
+                local isTrinket = (invSlot == 13 or invSlot == 14)
+                local useSpell = SafeGetItemSpell(itemID)
+                if isTrinket or useSpell then
+                    local tag = isTrinket and "Trinket" or "Equipped"
+                    local prio = isTrinket and 1 or 2
+                    local invTex = GetInventoryItemTexture and GetInventoryItemTexture("player", invSlot) or nil
+                    AddItem(itemID, prio, tag, 0, invTex)
+                end
+            end
+        end
+    end
+
+    -- 2. Bag items: trinkets, consumables, hearthstone, bandages, potions, food/water, gadgets, mounts
+    local maxBag = NUM_BAG_SLOTS or 4
+    for bag = 0, maxBag do
+        local numSlots = SafeGetBagNumSlots(bag)
+        for slot = 1, numSlots do
+            local itemID, stackCount, slotIcon = SafeGetBagSlotItemID(bag, slot)
+            if itemID and itemID > 0 then
+                local equipLoc, _, classID = SafeGetItemClassAndEquip(itemID)
+                local useSpell = SafeGetItemSpell(itemID)
+                local isTrinket = (equipLoc == "INVTYPE_TRINKET")
+                local isConsumable = (classID == 0)
+                if isTrinket then
+                    AddItem(itemID, 2, "Bag Trinket", stackCount, slotIcon)
+                elseif useSpell or isConsumable or itemID == 6948 then
+                    AddItem(itemID, 3, isConsumable and "Consumable" or "Usable", stackCount, slotIcon)
+                end
+            end
+        end
+    end
+
+    table.sort(results, function(a, b)
+        if a.priority ~= b.priority then
+            return a.priority < b.priority
+        end
+        return a.name:lower() < b.name:lower()
+    end)
+
+    return results
+end
+
+local function CollectMacros()
+    local results = {}
+    if not (GetNumMacros and GetMacroInfo) then return results end
+
+    local numGlobal, numChar = GetNumMacros()
+    local seen = {}
+
+    local function AddRange(startIdx, endIdx, tag, prio)
+        for idx = startIdx, endIdx do
+            local mName, mIcon, mBody = GetMacroInfo(idx)
+            if mName and mName ~= "" and not seen[mName] then
+                -- Skip our own SCARad* radial trigger macros to avoid recursion
+                local isOwnRadial = mName:match("^SCARad%d+$") or (type(mBody) == "string" and mBody:find("SCARadialTrigger", 1, true))
+                if not isOwnRadial then
+                    seen[mName] = true
+                    table.insert(results, {
+                        kind = "macro",
+                        id = mName,
+                        name = mName,
+                        icon = mIcon or DEFAULT_ICON,
+                        priority = prio,
+                        tag = tag,
+                        subText = tag,
+                        body = mBody or "",
+                    })
+                end
+            end
+        end
+    end
+
+    AddRange(121, 120 + (numChar or 0), "Char", 1)
+    AddRange(1, numGlobal or 0, "Global", 2)
+
+    table.sort(results, function(a, b)
+        if a.priority ~= b.priority then
+            return a.priority < b.priority
+        end
+        return a.name:lower() < b.name:lower()
+    end)
+
+    return results
+end
+
 ------------------------------------------------------------------------
 -- Helper: Assign / Clear / Advance Slot
 ------------------------------------------------------------------------
@@ -298,6 +486,7 @@ local function AssignSlotEntry(slotIdx, entry, autoAdvance)
     if not radial then return end
     radial.slots = radial.slots or {}
     radial.slots[slotIdx] = entry
+    if ns.MarkRadialModified then ns.MarkRadialModified(radial) end
     if autoAdvance and entry then
         AdvanceToNextEmptySlot(radial)
     end
@@ -363,14 +552,20 @@ local function ResolveTypedEntry(rawText)
 end
 
 ------------------------------------------------------------------------
--- Known Spells Browser Popup
+-- Spells / Items / Macros Browser Popup
 ------------------------------------------------------------------------
+
+local PICKER_TABS = {
+    { key = "spells", label = "Spells", placeholder = "Filter spells..." },
+    { key = "items",  label = "Items",  placeholder = "Filter trinkets & bag items..." },
+    { key = "macros", label = "Macros", placeholder = "Filter macros..." },
+}
 
 local function EnsureSpellPickerFrame()
     if spellPickerFrame then return spellPickerFrame end
 
     local f = CreateFrame("Frame", "SCARadialSpellPicker", configFrame)
-    f:SetSize(250, 460)
+    f:SetSize(262, 460)
     f:SetPoint("TOPLEFT", configFrame, "TOPRIGHT", 6, 0)
     f:SetFrameStrata("DIALOG")
     f:Hide()
@@ -379,7 +574,7 @@ local function EnsureSpellPickerFrame()
     local title = f:CreateFontString(nil, "OVERLAY")
     title:SetFont(FONT_FACE, 13, "OUTLINE")
     title:SetPoint("TOPLEFT", f, "TOPLEFT", 10, -10)
-    title:SetText("Known Spells")
+    title:SetText("Add to Radial")
     title:SetTextColor(1.0, 0.85, 0.25, 1)
 
     local closeBtn = CreateFlatButton(f, 20, 20, "X")
@@ -390,12 +585,19 @@ local function EnsureSpellPickerFrame()
     local hint = f:CreateFontString(nil, "OVERLAY")
     hint:SetFont(FONT_FACE, 10, "")
     hint:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -2)
-    hint:SetText("Click or press [A] to assign  |  [B] Back")
+    hint:SetText("[A] Assign  |  [LB/RB] Tabs  |  [B] Back")
     hint:SetTextColor(0.68, 0.78, 0.88, 1)
 
+    f.activeTab = "spells"
+    f.tabButtons = {}
+
+    local tabRow = CreateFrame("Frame", nil, f)
+    tabRow:SetSize(242, 22)
+    tabRow:SetPoint("TOPLEFT", hint, "BOTTOMLEFT", 0, -6)
+
     local searchBox = CreateFrame("EditBox", nil, f)
-    searchBox:SetSize(226, 22)
-    searchBox:SetPoint("TOPLEFT", hint, "BOTTOMLEFT", 0, -6)
+    searchBox:SetSize(242, 22)
+    searchBox:SetPoint("TOPLEFT", tabRow, "BOTTOMLEFT", 0, -6)
     searchBox:SetFont(FONT_FACE, 11, "")
     searchBox:SetAutoFocus(false)
     searchBox:SetTextInsets(6, 6, 2, 2)
@@ -414,7 +616,7 @@ local function EnsureSpellPickerFrame()
     f.scroll = scroll
 
     local content = CreateFrame("Frame", nil, scroll)
-    content:SetSize(204, 1)
+    content:SetSize(216, 1)
     scroll:SetScrollChild(content)
     f.content = content
     f.rows = {}
@@ -447,7 +649,7 @@ local function EnsureSpellPickerFrame()
 
         if scrollIntoView and scroll.SetVerticalScroll then
             local rowH = 28
-            local viewH = scroll:GetHeight() or 360
+            local viewH = scroll:GetHeight() or 330
             local maxScroll = math.max(0, (count * rowH) - viewH)
             local targetTop = (f.selectedIndex - 1) * rowH
             local curScroll = scroll:GetVerticalScroll() or 0
@@ -467,17 +669,35 @@ local function EnsureSpellPickerFrame()
     end
 
     function f:ConfirmSelection()
-        local sp = self.filtered[self.selectedIndex]
-        if not sp then return end
+        local entry = self.filtered[self.selectedIndex]
+        if not entry then return end
         AssignSlotEntry(selectedSlotIndex, {
-            kind = "spell",
-            id = sp.id,
-            name = sp.name,
-            icon = sp.icon,
+            kind = entry.kind or "spell",
+            id = entry.id,
+            name = entry.name,
+            icon = entry.icon,
         }, true)
     end
 
-    local function PopulateSpells()
+    local function UpdateTabVisuals()
+        for _, tInfo in ipairs(PICKER_TABS) do
+            local btn = f.tabButtons[tInfo.key]
+            if btn then
+                if f.activeTab == tInfo.key then
+                    btn.bg:SetColorTexture(0.32, 0.27, 0.12, 0.98)
+                    btn.label:SetTextColor(1.0, 0.92, 0.45, 1)
+                    placeholder:SetText(tInfo.placeholder)
+                else
+                    btn.bg:SetColorTexture(0.13, 0.13, 0.16, 0.95)
+                    btn.label:SetTextColor(0.80, 0.80, 0.85, 1)
+                end
+            end
+        end
+    end
+
+    local function PopulatePicker()
+        UpdateTabVisuals()
+
         local query = (searchBox:GetText() or ""):lower():match("^%s*(.-)%s*$")
         if query == "" then
             placeholder:Show()
@@ -485,10 +705,20 @@ local function EnsureSpellPickerFrame()
             placeholder:Hide()
         end
 
-        local spells = CollectKnownSpells()
+        local items
+        if f.activeTab == "items" then
+            items = CollectUsableItems()
+        elseif f.activeTab == "macros" then
+            items = CollectMacros()
+        else
+            items = CollectKnownSpells()
+        end
+
         local filtered = {}
-        for _, sp in ipairs(spells) do
-            if query == "" or sp.name:lower():find(query, 1, true) or (sp.subText and sp.subText:lower():find(query, 1, true)) then
+        for _, sp in ipairs(items) do
+            if query == "" or sp.name:lower():find(query, 1, true)
+                or (sp.subText and sp.subText:lower():find(query, 1, true))
+                or (sp.tag and sp.tag:lower():find(query, 1, true)) then
                 table.insert(filtered, sp)
             end
         end
@@ -502,7 +732,7 @@ local function EnsureSpellPickerFrame()
             local row = f.rows[i]
             if not row then
                 row = CreateFrame("Button", nil, content)
-                row:SetSize(204, 26)
+                row:SetSize(216, 26)
                 row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -(i - 1) * 28)
 
                 local rbg = row:CreateTexture(nil, "BACKGROUND")
@@ -523,10 +753,17 @@ local function EnsureSpellPickerFrame()
                 ico:SetTexCoord(0.08, 0.92, 0.08, 0.92)
                 row.icon = ico
 
+                local tagTxt = row:CreateFontString(nil, "OVERLAY")
+                tagTxt:SetFont(FONT_FACE, 9, "")
+                tagTxt:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+                tagTxt:SetJustifyH("RIGHT")
+                tagTxt:SetTextColor(0.65, 0.78, 0.90, 0.95)
+                row.tagText = tagTxt
+
                 local txt = row:CreateFontString(nil, "OVERLAY")
                 txt:SetFont(FONT_FACE, 11, "")
                 txt:SetPoint("LEFT", ico, "RIGHT", 6, 0)
-                txt:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+                txt:SetPoint("RIGHT", tagTxt, "LEFT", -4, 0)
                 txt:SetJustifyH("LEFT")
                 txt:SetWordWrap(false)
                 row.text = txt
@@ -534,9 +771,22 @@ local function EnsureSpellPickerFrame()
                 row:SetScript("OnEnter", function(self)
                     f.selectedIndex = self.rowIndex or f.selectedIndex
                     UpdatePickerHighlight(false)
-                    if self.spellData and self.spellData.id then
+                    if self.spellData then
                         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                        GameTooltip:SetSpellByID(self.spellData.id)
+                        if self.spellData.kind == "item" and self.spellData.id then
+                            if GameTooltip.SetItemByID then
+                                GameTooltip:SetItemByID(self.spellData.id)
+                            else
+                                GameTooltip:SetText(self.spellData.name or "Item", 1, 1, 1)
+                            end
+                        elseif self.spellData.kind == "macro" then
+                            GameTooltip:SetText(self.spellData.name or "Macro", 1, 0.85, 0.25)
+                            if self.spellData.body and self.spellData.body ~= "" then
+                                GameTooltip:AddLine(self.spellData.body, 0.82, 0.82, 0.86, true)
+                            end
+                        elseif self.spellData.id then
+                            GameTooltip:SetSpellByID(self.spellData.id)
+                        end
                         GameTooltip:Show()
                     end
                 end)
@@ -546,7 +796,7 @@ local function EnsureSpellPickerFrame()
                 row:SetScript("OnClick", function(self)
                     if not self.spellData then return end
                     AssignSlotEntry(selectedSlotIndex, {
-                        kind = "spell",
+                        kind = self.spellData.kind or "spell",
                         id = self.spellData.id,
                         name = self.spellData.name,
                         icon = self.spellData.icon,
@@ -560,6 +810,22 @@ local function EnsureSpellPickerFrame()
             row.spellData = sp
             row.icon:SetTexture(sp.icon or DEFAULT_ICON)
             row.text:SetText(sp.name)
+
+            local badge = ""
+            if sp.kind == "item" then
+                if sp.tag == "Trinket" or sp.tag == "Equipped" or sp.tag == "Bag Trinket" then
+                    badge = sp.tag
+                elseif sp.count and sp.count > 1 then
+                    badge = "x" .. tostring(sp.count)
+                elseif sp.tag and sp.tag ~= "" then
+                    badge = sp.tag
+                end
+            elseif sp.kind == "macro" then
+                badge = sp.tag or ""
+            elseif sp.isPet then
+                badge = "Pet"
+            end
+            row.tagText:SetText(badge)
             row:Show()
         end
 
@@ -571,10 +837,43 @@ local function EnsureSpellPickerFrame()
         UpdatePickerHighlight(true)
     end
 
-    searchBox:SetScript("OnTextChanged", PopulateSpells)
+    function f:SetTab(tabKey)
+        if not tabKey or self.activeTab == tabKey then return end
+        self.activeTab = tabKey
+        self.selectedIndex = 1
+        if scroll.SetVerticalScroll then
+            scroll:SetVerticalScroll(0)
+        end
+        PopulatePicker()
+    end
+
+    function f:CycleTab(delta)
+        local curIdx = 1
+        for i, tInfo in ipairs(PICKER_TABS) do
+            if tInfo.key == self.activeTab then
+                curIdx = i
+                break
+            end
+        end
+        local nextIdx = ((curIdx - 1 + delta) % #PICKER_TABS) + 1
+        self:SetTab(PICKER_TABS[nextIdx].key)
+    end
+
+    local tabW = 78
+    for i, tInfo in ipairs(PICKER_TABS) do
+        local tb = CreateFlatButton(tabRow, tabW, 22, tInfo.label)
+        tb:SetPoint("LEFT", tabRow, "LEFT", (i - 1) * (tabW + 4), 0)
+        tb.label:SetFont(FONT_FACE, 10, "OUTLINE")
+        tb:SetScript("OnClick", function()
+            f:SetTab(tInfo.key)
+        end)
+        f.tabButtons[tInfo.key] = tb
+    end
+
+    searchBox:SetScript("OnTextChanged", PopulatePicker)
     searchBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
     f:SetScript("OnShow", function()
-        PopulateSpells()
+        PopulatePicker()
         if RefreshConfigUI then RefreshConfigUI() end
     end)
     f:SetScript("OnHide", function()
@@ -760,6 +1059,8 @@ local function EnsureConfigFrame()
         local txt = (self:GetText() or ""):match("^%s*(.-)%s*$")
         if txt ~= "" and txt ~= r.name then
             r.name = txt
+            if ns.MarkRadialModified then ns.MarkRadialModified(r) end
+            ns.SyncAllRadials()
             RefreshConfigUI()
         end
     end
@@ -798,7 +1099,7 @@ local function EnsureConfigFrame()
     macroBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
     f.macroBtn = macroBtn
 
-    local browseBtn = CreateFlatButton(rightPanel, 110, 24, "Spells >>")
+    local browseBtn = CreateFlatButton(rightPanel, 116, 24, "Browse >>")
     browseBtn:SetPoint("LEFT", macroBtn, "RIGHT", 8, 0)
     browseBtn:SetScript("OnClick", function()
         local sp = EnsureSpellPickerFrame()
@@ -883,6 +1184,7 @@ local function EnsureConfigFrame()
                     local tmp = r.slots[slotIdx]
                     r.slots[slotIdx] = r.slots[dragSourceSlot]
                     r.slots[dragSourceSlot] = tmp
+                    if ns.MarkRadialModified then ns.MarkRadialModified(r) end
                     dragSourceSlot = nil
                     selectedSlotIndex = slotIdx
                     ns.SyncAllRadials()
@@ -914,6 +1216,7 @@ local function EnsureConfigFrame()
                             local tmp = r.slots[idx]
                             r.slots[idx] = r.slots[dragSourceSlot]
                             r.slots[dragSourceSlot] = tmp
+                            if ns.MarkRadialModified then ns.MarkRadialModified(r) end
                             selectedSlotIndex = idx
                             ns.SyncAllRadials()
                             RefreshConfigUI()
@@ -1221,11 +1524,16 @@ local function EnsureConfigFrame()
         Add(f.optsBtn)
         Add(f.cbTri)
 
-        -- Known Spells Picker (when open)
+        -- Spells / Items / Macros Picker (when open)
         if spellPickerFrame and spellPickerFrame:IsShown() then
             Add(spellPickerFrame.closeBtn)
+            if spellPickerFrame.tabButtons then
+                for _, tInfo in ipairs(PICKER_TABS) do
+                    Add(spellPickerFrame.tabButtons[tInfo.key])
+                end
+            end
             Add(spellPickerFrame.searchBox)
-            -- Include the active spell row (or row 1) as the entry point into the scrollable spell list
+            -- Include the active row (or row 1) as the entry point into the scrollable list
             local idx = math.max(1, spellPickerFrame.selectedIndex or 1)
             local activeRow = spellPickerFrame.rows[idx] or spellPickerFrame.rows[1]
             Add(activeRow)
@@ -1387,10 +1695,18 @@ local function EnsureConfigFrame()
             MoveNavFocus("LEFT")
         elseif button == "PADDRIGHT" then
             MoveNavFocus("RIGHT")
-        elseif button == "PADLSHOULDER" and spellPickerFrame and spellPickerFrame:IsShown() and focusedNode and type(focusedNode.spellData) == "table" then
+        elseif button == "PADLSHOULDER" and spellPickerFrame and spellPickerFrame:IsShown() then
+            spellPickerFrame:CycleTab(-1)
+            local row = spellPickerFrame.rows[math.max(1, spellPickerFrame.selectedIndex or 1)] or spellPickerFrame.rows[1]
+            SetNavFocus(row or spellPickerFrame.searchBox)
+        elseif button == "PADRSHOULDER" and spellPickerFrame and spellPickerFrame:IsShown() then
+            spellPickerFrame:CycleTab(1)
+            local row = spellPickerFrame.rows[math.max(1, spellPickerFrame.selectedIndex or 1)] or spellPickerFrame.rows[1]
+            SetNavFocus(row or spellPickerFrame.searchBox)
+        elseif button == "PADLTRIGGER" and spellPickerFrame and spellPickerFrame:IsShown() and focusedNode and type(focusedNode.spellData) == "table" then
             spellPickerFrame:MoveSelection(-8)
             SetNavFocus(spellPickerFrame.rows[spellPickerFrame.selectedIndex])
-        elseif button == "PADRSHOULDER" and spellPickerFrame and spellPickerFrame:IsShown() and focusedNode and type(focusedNode.spellData) == "table" then
+        elseif button == "PADRTRIGGER" and spellPickerFrame and spellPickerFrame:IsShown() and focusedNode and type(focusedNode.spellData) == "table" then
             spellPickerFrame:MoveSelection(8)
             SetNavFocus(spellPickerFrame.rows[spellPickerFrame.selectedIndex])
         elseif button == "PAD1" then
